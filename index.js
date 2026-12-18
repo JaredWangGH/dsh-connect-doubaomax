@@ -239,6 +239,8 @@ export function apply(ctx, config) {
       })),
       poolEnabled: pick('poolEnabled') === true,
       keepaliveEnabled: pick('keepaliveEnabled') === true,
+      // 左侧边栏快捷入口是否显示（浏览器端据此注册 sidebar.panellist 行）
+      sidebarPanelEnabled: pick('sidebarPanel') !== false,
       lastRun: keepalive.readState().lastRun ?? null,
       // 每日签到快照：开关、时刻、最近一轮结果、下一次触发时间
       checkin: {
