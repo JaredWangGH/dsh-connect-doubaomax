@@ -46,7 +46,7 @@ test('createConfigSchema 字段种类与默认值', () => {
     'conversationMode', 'account', 'poolEnabled', 'keepaliveEnabled',
     'checkinEnabled', 'checkinHour', 'checkinMinute',
     'backend', 'cliPath', 'cliWorkspace', 'cliPermissionMode', 'cliConcurrency', 'cliEffort',
-    'conversationsFile',
+    'conversationsFile', 'sidebarPanel',
   ])
   assert.equal(fields.enabledModelIds.kind, 'array')
   assert.deepEqual(fields.enabledModelIds.defaultValue, [])
@@ -65,6 +65,9 @@ test('createConfigSchema 字段种类与默认值', () => {
   assert.equal(fields.poolEnabled.defaultValue, false)
   assert.equal(fields.keepaliveEnabled.defaultValue, false)
   assert.equal(typeof fields.account, 'object')
+  assert.equal(fields.sidebarPanel.kind, 'boolean')
+  assert.equal(fields.sidebarPanel.defaultValue, true)
+  assert.equal(fields.sidebarPanel.volatileFlag, true)
 })
 
 test('normalizeConfig 空配置 → 全默认', () => {
@@ -78,6 +81,7 @@ test('normalizeConfig 空配置 → 全默认', () => {
   assert.equal(config.flattenHistory, true)
   assert.equal(config.autoDiscoverCredentials, true)
   assert.equal(config.conversationMode, 'single')
+  assert.equal(config.sidebarPanel, true)
 })
 
 test('normalizeConfig 归一与收口', () => {
@@ -99,6 +103,9 @@ test('normalizeConfig 归一与收口', () => {
   assert.equal(normalizeConfig({ conversationMode: 'bogus' }).conversationMode, 'single')
   // 显式 per-chat 仍然生效
   assert.equal(normalizeConfig({ conversationMode: 'per-chat' }).conversationMode, 'per-chat')
+  assert.equal(normalizeConfig({ sidebarPanel: false }).sidebarPanel, false)
+  assert.equal(normalizeConfig({ sidebarPanel: undefined }).sidebarPanel, true)
+
 })
 
 test('clampEffort 只放行 0-4', () => {
