@@ -34,6 +34,29 @@ window.__ModuleLoader__.load({
     const LOGIN_POLL_INTERVAL_MS = 1500
 
     /**
+     * 左侧边栏快捷入口是否显示（模块级 store）。
+     *
+     * 宿主的 sidebar.panellist 行由**注册元数据**（options.label）生成，组件返回 null
+     * 不会隐藏整行（会留下一个空白可点按钮）。所以只能按开关条件注册/卸载这一行，
+     * 而这个开关的决定权放在模块级 store：apply 订阅它、卡片保存后通知它。
+     * 初始 false；apply 启动时读 status.sidebarPanelEnabled 播种（Host 的答案是权威）。
+     */
+    let sidebarPanelWanted = false
+    const sidebarPanelListeners = new Set()
+    function setSidebarPanelWanted(next) {
+      const wanted = next === true
+      if (sidebarPanelWanted === wanted) return
+      sidebarPanelWanted = wanted
+      for (const listener of [...sidebarPanelListeners]) {
+        try { listener() } catch {}
+      }
+    }
+    function subscribeSidebarPanelWanted(listener) {
+      sidebarPanelListeners.add(listener)
+      return () => { sidebarPanelListeners.delete(listener) }
+    }
+
+    /**
      * 卡片样式表。
      *
      * 与 dsh-connect-workbuddy 同构：颜色走宿主 --dsw-alias-* 主题变量并带十六进制
@@ -245,6 +268,28 @@ window.__ModuleLoader__.load({
   border:1px solid var(--dsw-alias-border-l2,#3a3d45);
 }
 .dsm-doubaowork-qr-wait{font-size:12px;line-height:17px;color:var(--dsw-alias-label-secondary,#c6c9d0);text-align:center}
+
+/* ---- 左侧边栏入口打开的全页（surface=page）---- */
+.dsm-doubaowork-page{box-sizing:border-box;height:100%;overflow:auto;display:flex;flex-direction:column;align-items:center;gap:14px;padding:20px clamp(16px,4vw,48px) 48px}
+.dsm-doubaowork-page > *{width:100%;max-width:920px}
+.dsm-doubaowork-pagebar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0}
+.dsm-doubaowork-pagebar-spacer{flex:1 1 auto}
+.dsm-doubaowork-hero{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin:0;padding:16px 18px;border-radius:14px;border:1px solid var(--dsw-alias-border-l2,#3a3d45);background:var(--dsw-alias-bg-layer-2,#232529)}
+.dsm-doubaowork-hero .dsm-doubaowork-head-copy{flex:1 1 220px}
+.dsm-doubaowork-hero-icon{display:inline-flex;align-items:center;justify-content:center;flex:none;width:42px;height:42px;border-radius:11px;color:var(--dsw-alias-brand-primary,#5686fe);background:rgba(86,134,254,.14)}
+.dsm-doubaowork-hero .dsm-doubaowork-title{font-size:19px}
+.dsm-doubaowork-page .dsm-doubaowork-card{padding:0 0 8px}
+
+/* ---- 一眼就能看懂的状态摘要 ---- */
+.dsm-doubaowork-summary{display:flex;align-items:flex-start;gap:10px;margin:0;padding:12px 14px;border-radius:12px;border:1px solid var(--dsw-alias-border-l2,#3a3d45);background:var(--dsw-alias-bg-layer-2,#232529)}
+.dsm-doubaowork-summary-mark{flex:none;width:22px;height:22px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font-size:13px;font-weight:700;line-height:1;color:#fff;background:var(--dsw-alias-label-dimmed,#777)}
+.dsm-doubaowork-summary-ok{border-color:rgba(34,160,107,.4);background:rgba(34,160,107,.08)}
+.dsm-doubaowork-summary-ok .dsm-doubaowork-summary-mark{background:var(--dsw-alias-state-success-primary,#22a06b)}
+.dsm-doubaowork-summary-warn{border-color:rgba(245,158,11,.4);background:rgba(245,158,11,.07)}
+.dsm-doubaowork-summary-warn .dsm-doubaowork-summary-mark{background:var(--dsw-alias-state-warn-primary,#f59e0b)}
+.dsm-doubaowork-summary-copy{display:flex;flex-direction:column;gap:2px;flex:1;min-width:0}
+.dsm-doubaowork-summary-title{font-size:14px;line-height:1.4;font-weight:600}
+.dsm-doubaowork-summary-text{font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,#c6c9d0)}
 `
 
     const CARD_CSS_ID = 'dsh-connect-doubaomax/client.css'
@@ -263,13 +308,13 @@ window.__ModuleLoader__.load({
 
     const COPY = {
       zh: {
-        'nav.panel': '豆包工作模式',
-        'card.title': '豆包工作模式',
-        'card.desc': '复用豆包桌面端登录态，把豆包聚合的模型接入 DSH。',
-        'tab.overview': '概览',
-        'tab.gateway': '网关',
-        'tab.models': '模型',
-        'tab.accounts': '账号',
+        'nav.panel': 'DoubaoWork',
+        'card.title': 'DoubaoWork',
+        'card.desc': '把豆包里的模型接到 DSH，日常对话照常用。这里可以一眼看到连接状态，也能管理账号和每日签到。',
+        'tab.overview': '开始使用',
+        'tab.gateway': '高级选项',
+        'tab.models': '模型与后端',
+        'tab.accounts': '账号与签到',
         'tab.diagnostics': '诊断',
         'hint.workMode': '首轮把 agent_mode 打开，豆包会按工作模式（自带工具、可跑多步）应答。',
         'hint.flattenHistory': '把多轮历史压成一段文本一次发出；关掉则只发最后一条用户消息。',
@@ -384,18 +429,44 @@ window.__ModuleLoader__.load({
         'login.active': '扫码登录进行中',
         'hint.cli': 'CLI 后端走豆包官方 CLI 的登录态（doubao login 扫码一次），不依赖桌面端 cookie；它还自带工具执行与本地文件能力。HTTP 后端复用桌面端 cookie，约 30 天过期。',
         'group.hint': '说明',
-        'hint.keepalive': '豆包没有「签到」概念，保活巡检为等价功能：每日定时验证各账号 cookie 是否仍被豆包接受。纯读操作，不产生会话记录。',
+        'hint.keepalive': '每日定时只读检查一次账号是否仍然有效（cookie 有没有过期），不产生会话。它和「每日自动签到」是两回事：签到是去领额度，巡检只是确认账号还能用。',
         'hint.saveUnsaved': '有未保存的修改',
         'error.fetch': '状态读取失败（主进程路由不可用）',
+
+        // ---- 0.9.2：面向普通用户的摘要 / 侧边栏入口 ----
+        'summary.ready.title': '已经可以用了',
+        'summary.ready.desc': '模型调用已经接通，回到对话里选择豆包模型就能用。',
+        'summary.notReady.title': '还差几步就能用',
+        'summary.notReady.desc': '照下面的「首次使用引导」补齐就能开始对话。',
+        'summary.pending.title': '正在检查能不能用…',
+        'summary.pending.desc': '稍等一下；也可以点「重新检查接入方式」。',
+        'summary.unknown.title': '暂时读不到状态',
+        'summary.unknown.desc': '主进程路由暂时不可用，稍后再试一次。',
+        'summary.checkin.on': '每日签到已开启（%s）',
+        'summary.checkin.off': '每日签到还没开启',
+        'summary.checkin.last': '最近一次签到：%s',
+        'summary.checkin.none': '还没有签到记录',
+        'summary.checkin.go': '去「账号与签到」',
+        'quick.accounts': '账号与签到',
+        'quick.models': '模型与后端',
+        'quick.gateway': '高级选项',
+        'quick.tip': '常用入口：',
+        'group.sidebar': '界面',
+        'field.sidebarPanel': '在左侧边栏显示「豆包」入口',
+        'hint.sidebarPanel': '开启后，左侧边栏（插件市场下面）会出现一个豆包图标，点一下就能打开这个页面；关掉后仍可从「设置 → 插件」进入。修改后记得点底部「保存设置」。',
+        'action.openSettings': '打开插件设置',
+        'action.back': '返回对话',
+        'page.title': 'DoubaoWork',
+        'page.hint': '这是豆包插件的完整页面；左上角可以返回对话。',
       },
       en: {
-        'nav.panel': 'Doubao Work Mode',
-        'card.title': 'Doubao Work Mode',
-        'card.desc': 'Reuses the Doubao desktop login to expose its bundled models to DSH.',
-        'tab.overview': 'Overview',
-        'tab.gateway': 'Gateway',
-        'tab.models': 'Models',
-        'tab.accounts': 'Accounts',
+        'nav.panel': 'DoubaoWork',
+        'card.title': 'DoubaoWork',
+        'card.desc': 'Connects Doubao\'s models to DSH so you can keep chatting as usual. Check the connection at a glance, and manage accounts and daily check-in here.',
+        'tab.overview': 'Start here',
+        'tab.gateway': 'Advanced',
+        'tab.models': 'Models & backend',
+        'tab.accounts': 'Accounts & check-in',
         'tab.diagnostics': 'Diagnostics',
         'hint.workMode': 'Turns agent_mode on for the first turn, so Doubao answers in work mode (with its own tools and multi-step runs).',
         'hint.flattenHistory': 'Sends the whole history flattened as one text block; turn it off to send only the last user message.',
@@ -510,15 +581,41 @@ window.__ModuleLoader__.load({
         'setup.warn': 'Note:',
         'hint.cli': 'The CLI backend uses the official Doubao CLI login (scan a QR code once with doubao login) and does not depend on the desktop cookie; it also brings tool execution and local file access. The HTTP backend reuses the desktop cookie, which expires in about 30 days.',
         'group.hint': 'Notes',
-        'hint.keepalive': 'Doubao has no check-in concept; the keepalive probe is the equivalent: a daily read-only check that each account cookie is still accepted. It creates no Doubao conversations.',
+        'hint.keepalive': 'A daily read-only check that each account is still valid (the cookie has not expired). It creates no conversations. This is different from the daily check-in, which claims credits.',
         'hint.saveUnsaved': 'Unsaved changes',
         'error.fetch': 'Status unavailable (plugin route unreachable)',
+
+        'summary.ready.title': 'Ready to use',
+        'summary.ready.desc': 'Model calls are connected — pick a Doubao model in the chat and go.',
+        'summary.notReady.title': 'A few steps left',
+        'summary.notReady.desc': 'Follow the "Getting started" guide below to finish setup.',
+        'summary.pending.title': 'Checking whether it is ready…',
+        'summary.pending.desc': 'One moment — or press "Check again".',
+        'summary.unknown.title': 'Status unavailable right now',
+        'summary.unknown.desc': 'The plugin route did not answer; try again in a moment.',
+        'summary.checkin.on': 'Daily check-in is on (%s)',
+        'summary.checkin.off': 'Daily check-in is off',
+        'summary.checkin.last': 'Last check-in: %s',
+        'summary.checkin.none': 'No check-in yet',
+        'summary.checkin.go': 'Go to Accounts & check-in',
+        'quick.accounts': 'Accounts & check-in',
+        'quick.models': 'Models & backend',
+        'quick.gateway': 'Advanced',
+        'quick.tip': 'Shortcuts:',
+        'group.sidebar': 'Interface',
+        'field.sidebarPanel': 'Show a Doubao entry in the left sidebar',
+        'hint.sidebarPanel': 'When on, a Doubao icon appears in the left sidebar (below Plugin Market) and opens this page. When off, the page is still reachable from Settings → Plugins. Remember to press "Save settings".',
+        'action.openSettings': 'Open plugin settings',
+        'action.back': 'Back to chat',
+        'page.title': 'DoubaoWork',
+        'page.hint': 'This is the full Doubao plugin page; use the top-left button to go back to the chat.',
       },
     }
 
     /** Card body: tabbed panels over the same read-only measurements as before. */
     function Doubaocard(props) {
-      const { t, settingsScope } = props
+      const { t, settingsScope, surface, backToConversation, onOpenSettings } = props
+      const isPage = surface === 'page'
       const snapshot = typeof settingsScope?.getSnapshot === 'function' ? settingsScope.getSnapshot() : undefined
       const config = snapshot?.value ?? {}
       const [draft, setDraft] = react.useState(null)
@@ -544,7 +641,16 @@ window.__ModuleLoader__.load({
         let alive = true
         fetch(STATUS_PATH, { headers: { accept: 'application/json' } })
           .then(response => (response.ok ? response.json() : Promise.reject(new Error(String(response.status)))))
-          .then(data => { if (alive) { setStatus(data); setStatusError(false) } })
+          .then(data => {
+            if (!alive) return
+            setStatus(data)
+            setStatusError(false)
+            // Host 的 status 是侧边栏开关的权威来源：首次拿到后同步模块级 store，
+            // 让 sidebar.panellist 行按开关注册/卸载。
+            if (data !== null && data !== undefined && typeof data.sidebarPanelEnabled === 'boolean') {
+              setSidebarPanelWanted(data.sidebarPanelEnabled)
+            }
+          })
           .catch(() => { if (alive) setStatusError(true) })
         return () => { alive = false }
       }, [savedAt])
@@ -556,7 +662,7 @@ window.__ModuleLoader__.load({
         for (const key of [
           'backend', 'conversationMode', 'workMode', 'flattenHistory', 'reasoningEffort', 'timeoutSeconds',
           'poolEnabled', 'keepaliveEnabled', 'cliPath', 'cliWorkspace', 'cliPermissionMode', 'cliEffort',
-          'checkinEnabled', 'checkinHour', 'checkinMinute',
+          'checkinEnabled', 'checkinHour', 'checkinMinute', 'sidebarPanel',
         ]) {
           if (draft[key] !== undefined && draft[key] !== config[key]) {
             try {
@@ -566,6 +672,8 @@ window.__ModuleLoader__.load({
             }
           }
         }
+        // 侧边栏入口开关：保存后立刻让侧边栏行出现/消失，不用重载。
+        if (draft.sidebarPanel !== undefined) setSidebarPanelWanted(draft.sidebarPanel !== false)
         setDraft(null)
         setSavedAt(Date.now())
       }
@@ -813,14 +921,63 @@ window.__ModuleLoader__.load({
           statusError ? t('error.fetch') : t('cli.unknown')))
       }
 
-      const header = h('header', { key: 'head', className: 'dsm-doubaowork-head' },
+      const header = h('header', { key: 'head', className: `dsm-doubaowork-head${isPage ? ' dsm-doubaowork-hero' : ''}` },
+        isPage ? h('span', { key: 'hero-icon', className: 'dsm-doubaowork-hero-icon' }, PluginIcon({ size: 24 })) : null,
         h('div', { className: 'dsm-doubaowork-head-copy' },
           h('h3', { className: 'dsm-doubaowork-title' }, t('card.title')),
           h('p', { className: 'dsm-doubaowork-desc' }, t('card.desc'))),
         h('div', { className: 'dsm-doubaowork-badges' }, ...badges))
 
-      /* ---- 面板一：概览（引导 + 当前生效）---- */
+      /* ---- 一眼看懂的状态摘要（普通用户第一眼就知道能不能用）---- */
+      const summary = (() => {
+        const setup = status?.setup
+        let tone = 'pending'
+        let title = t('summary.pending.title')
+        let text = t('summary.pending.desc')
+        let mark = '…'
+        if (statusError && (status === null || status === undefined)) {
+          tone = 'unknown'; title = t('summary.unknown.title'); text = t('summary.unknown.desc'); mark = '?'
+        } else if (setup !== undefined && setup !== null && setup.pending !== true) {
+          if (setup.ready === true) { tone = 'ok'; title = t('summary.ready.title'); text = t('summary.ready.desc'); mark = '✓' }
+          else { tone = 'warn'; title = t('summary.notReady.title'); text = t('summary.notReady.desc'); mark = '!' }
+        }
+        const checkin = status?.checkin
+        const lines = [h('span', { key: 'summary-title', className: 'dsm-doubaowork-summary-title' }, title),
+          h('span', { key: 'summary-text', className: 'dsm-doubaowork-summary-text' }, text)]
+        if (checkin !== undefined && checkin !== null) {
+          const hour = Number(checkin.hour ?? 8)
+          const minute = Number(checkin.minute ?? 10)
+          const at = `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`
+          const state = checkin.enabled === true ? t('summary.checkin.on').replace('%s', at) : t('summary.checkin.off')
+          const last = typeof checkin.lastRun === 'string' && checkin.lastRun !== ''
+            ? t('summary.checkin.last').replace('%s', new Date(checkin.lastRun).toLocaleString())
+            : t('summary.checkin.none')
+          lines.push(h('span', { key: 'summary-checkin', className: 'dsm-doubaowork-summary-text' }, `${state} · ${last}`))
+        }
+        const quick = []
+        quick.push(h('button', {
+          key: 'quick-accounts', type: 'button', className: 'dsm-doubaowork-btn dsm-doubaowork-btn-ghost',
+          onClick: () => setTab('accounts'),
+        }, t('summary.checkin.go')))
+        quick.push(h('button', {
+          key: 'quick-models', type: 'button', className: 'dsm-doubaowork-btn dsm-doubaowork-btn-ghost',
+          onClick: () => setTab('models'),
+        }, t('quick.models')))
+        if (isPage && typeof onOpenSettings === 'function') {
+          quick.push(h('button', {
+            key: 'quick-settings', type: 'button', className: 'dsm-doubaowork-btn dsm-doubaowork-btn-ghost',
+            onClick: () => { try { onOpenSettings() } catch {} },
+          }, t('action.openSettings')))
+        }
+        return h('div', { key: 'summary', className: `dsm-doubaowork-summary dsm-doubaowork-summary-${tone}` },
+          h('span', { className: 'dsm-doubaowork-summary-mark', 'aria-hidden': true }, mark),
+          h('div', { className: 'dsm-doubaowork-summary-copy' }, ...lines),
+          h('div', { className: 'dsm-doubaowork-bar-actions' }, ...quick))
+      })()
+
+      /* ---- 面板一：概览（一眼摘要 + 引导 + 当前生效）---- */
       const overview = []
+      overview.push(summary)
       overview.push(group('g-setup', t('group.setup'), (() => {
         const setup = status?.setup
         if (setup === undefined || setup === null || setup.pending === true) {
@@ -894,6 +1051,11 @@ window.__ModuleLoader__.load({
         switches.push(switchRow('s4', t('field.keepaliveEnabled'), t('hint.keepaliveEnabled'),
           value.keepaliveEnabled === true, next => setField('keepaliveEnabled', next)))
         gateway.push(h('div', { key: 'gw-switches', className: 'dsm-doubaowork-switchlist' }, ...switches))
+        gateway.push(group('g-sidebar', t('group.sidebar'), [
+          h('div', { key: 'sidebar-switches', className: 'dsm-doubaowork-switchlist' },
+            switchRow('s5', t('field.sidebarPanel'), t('hint.sidebarPanel'),
+              value.sidebarPanel !== false, next => setField('sidebarPanel', next))),
+        ]))
       } else {
         gateway.push(note('gw-ro', t('accounts.readonly')))
       }
@@ -1127,7 +1289,7 @@ window.__ModuleLoader__.load({
         h('div', { className: 'dsm-doubaowork-bar-actions' },
           button('save', savedAt > 0 && !dirty ? t('action.saved') : t('action.save'), save, 'primary', !dirty)))
 
-      return h('div', { className: 'dsm-doubaowork-card' },
+      const card = h('div', { className: 'dsm-doubaowork-card' },
         header,
         tabBar,
         panel('overview', overview),
@@ -1136,26 +1298,115 @@ window.__ModuleLoader__.load({
         panel('accounts', accountsPanel),
         panel('diagnostics', diagnostics),
         saveBar)
+
+      if (!isPage) return card
+
+      // 全页形态（左侧边栏入口点进来）：顶栏给一个「返回对话」按钮 + 打开插件设置。
+      const pageBar = h('div', { key: 'pagebar', className: 'dsm-doubaowork-pagebar' },
+        typeof backToConversation === 'function'
+          ? button('page-back', `← ${t('action.back')}`, () => { try { backToConversation() } catch {} }, 'outline')
+          : null,
+        h('span', { className: 'dsm-doubaowork-hint' }, t('page.hint')),
+        h('span', { className: 'dsm-doubaowork-pagebar-spacer' }),
+        typeof onOpenSettings === 'function'
+          ? button('page-settings', t('action.openSettings'), () => { try { onOpenSettings() } catch {} }, 'ghost')
+          : null)
+
+      return h('div', { key: 'page', className: 'dsm-doubaowork-page' }, pageBar, card)
     }
 
     /** 设置页导航图标（宿主 settings.section.icon 槽渲染）。 */
+    /** 包子图标（Baozi）：圆润的馒头身 + 顶部褶子 + 一点高光。
+     *  侧边栏行、设置区块图标、全页 hero 都用它；颜色跟随 currentColor。 */
     function PluginIcon(props) {
       const size = typeof props?.size === 'number' ? props.size : 16
       return h('svg', {
         width: size, height: size, viewBox: '0 0 24 24', fill: 'none',
+        role: 'img', 'aria-label': 'DoubaoWork 包子图标',
         style: { borderRadius: '4px', display: 'block', opacity: props?.active === false ? 0.75 : 1 },
-      }, h('path', {
-        d: 'M12 2.5c-2.2 3.4-5.3 5-9 5 1.9 4.6 4.6 8.1 9 14 4.4-5.9 7.1-9.4 9-14-3.7 0-6.8-1.6-9-5z',
-        fill: 'currentColor', opacity: 0.9,
-      }))
+      },
+      // 包子身：略扁的圆馒头，底边压平
+      h('path', {
+        d: 'M2.6 16.2C2.6 11.7 6.8 8.4 12 8.4s9.4 3.3 9.4 7.8c0 2.5-2.3 3.9-4.8 4.2-1.6.2-3 .3-4.6.3s-3-.1-4.6-.3c-2.5-.3-4.8-1.7-4.8-4.2z',
+        fill: 'currentColor', opacity: 0.22,
+      }),
+      h('path', {
+        d: 'M2.6 16.2C2.6 11.7 6.8 8.4 12 8.4s9.4 3.3 9.4 7.8c0 2.5-2.3 3.9-4.8 4.2-1.6.2-3 .3-4.6.3s-3-.1-4.6-.3c-2.5-.3-4.8-1.7-4.8-4.2z',
+        stroke: 'currentColor', strokeWidth: 1.7, strokeLinejoin: 'round',
+      }),
+      // 顶部收口 + 三道褶子
+      h('path', {
+        d: 'M12 8.4c-.9-2.1-.5-4.1 0-5.6.9 1.6 1.6 3.5 1 5.6M8.2 9.4C7.2 7.8 6.6 6.6 6.2 5.2M15.8 9.4c1-1.6 1.6-2.8 2-4.2M10.4 9.1c-.5-1.2-.8-2.3-.9-3.4M13.6 9.1c.5-1.2.8-2.3.9-3.4',
+        stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round',
+      }),
+      // 高光
+      h('path', { d: 'M6.6 13.2c.8-1.5 2-2.3 3.4-2.6', stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round', opacity: 0.55 }))
+    }
+
+    /* ------------------------------------------------------------------------
+     * 打开插件设置页（从侧边栏全页点「打开插件设置」时用）。
+     * 宿主没有公开的 openSettings 服务；设置壳的 sidebar.settings 槽带一个 store
+     * 座位，store.create() 得到的实例上有 actions.openSection(id)。拿不到时退回
+     * DOM：点开设置触发按钮，再按 label 找到我们这一行点进去。
+     * 全部 try/catch：从点击事件里抛错不能连累整个页面。
+     * ---------------------------------------------------------------------- */
+    function openPluginSettings(get, sectionId, label, doc) {
+      try {
+        const slots = typeof get === 'function' ? get('slots') : undefined
+        if (slots !== undefined && typeof slots.entries === 'function') {
+          let seat
+          try { seat = slots.entries('sidebar.settings')[0]?.store } catch {}
+          if (seat !== null && typeof seat === 'object' && typeof seat.create === 'function') {
+            try {
+              const instance = seat.create()
+              if (typeof instance?.actions?.openSection === 'function') {
+                instance.actions.openSection(sectionId)
+                return true
+              }
+              if (typeof instance?.actions?.open === 'function') instance.actions.open()
+            } catch {}
+          }
+        }
+      } catch {}
+      try {
+        if (doc === undefined || doc === null) return false
+        if (doc.querySelector('[data-shortcut-modal="settings"]') === null) {
+          const trigger = Array.from(doc.querySelectorAll('button[aria-haspopup="dialog"][aria-expanded]'))
+            .find(button => button.getAttribute('aria-expanded') !== 'true')
+          if (trigger === undefined) return false
+          trigger.click()
+        }
+        const want = String(label ?? '').trim()
+        if (want === '') return false
+        let clicked = false
+        const tryClick = () => {
+          if (clicked) return
+          try {
+            const scope = doc.querySelector('[data-shortcut-modal="settings"]') ?? doc
+            const row = Array.from(scope.querySelectorAll('button')).find(button => (button.textContent ?? '').trim() === want)
+            if (row !== undefined) { clicked = true; row.click() }
+          } catch {}
+        }
+        for (const delay of [0, 60, 70, 80, 90]) {
+          try { window.setTimeout(tryClick, delay) } catch { tryClick() }
+        }
+        return true
+      } catch { return false }
     }
 
     function apply(ctx) {
       try {
         ctx.effect(() => ctx.locale.register(LOCALE_NAMESPACE, COPY), 'dsh-connect-doubaomax: settings copy')
         const t = ctx.locale.bind(LOCALE_NAMESPACE)
+        const softGet = name => { try { return ctx.get?.(name) } catch { return undefined } }
+        const backToConversation = () => {
+          const layout = softGet('layout')
+          if (layout !== undefined && typeof layout.selectPanel === 'function') layout.selectPanel(null)
+        }
+        const openSettingsSection = () => openPluginSettings(softGet, SECTION_ID, t('nav.panel'), typeof document === 'undefined' ? undefined : document)
         let settingsScope
         let liveDisposers = []
+        let panelDisposers = []
 
         const registerSlots = () => {
           const disposers = []
@@ -1184,6 +1435,54 @@ window.__ModuleLoader__.load({
             }
           }))
           return disposers
+        }
+
+        // 全页（main 槽，key=SECTION_ID）：始终注册，与侧边栏行开关无关。
+        // 侧边栏入口点进来看到的就是它；页面内再给「返回对话」「打开插件设置」。
+        const registerMainPage = () => {
+          try {
+            return ctx.slots.inject('main', () => ctx.slots.register({
+              name: 'main',
+              key: SECTION_ID,
+              locale: LOCALE_NAMESPACE,
+              inject: () => ({
+                t,
+                ...(settingsScope === undefined ? {} : { settingsScope }),
+                surface: 'page',
+                backToConversation,
+                onOpenSettings: openSettingsSection,
+              }),
+            }, Doubaocard))
+          } catch (error) {
+            console.error('[dsh-connect-doubaomax] full page failed to register (host provider unaffected):', error)
+            return undefined
+          }
+        }
+
+        // 左侧边栏快捷入口（sidebar.panellist 行）：只按开关注册/卸载。
+        // 行由注册元数据（options.label）生成，图标由同 id 的组件渲染 {size,active}。
+        const registerPanelRow = () => {
+          const disposers = []
+          try {
+            disposers.push(ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+              name: 'sidebar.panellist',
+              id: SECTION_ID,
+              order: 2,
+              label: () => t('nav.panel'),
+              locale: LOCALE_NAMESPACE,
+            }, PluginIcon)))
+          } catch (error) {
+            console.error('[dsh-connect-doubaomax] sidebar panel row failed to register (host provider unaffected):', error)
+          }
+          return disposers
+        }
+
+        // 侧边栏开关的订阅：先 dispose 旧的，再按 wanted 重新注册（key/id 不可重复注册）。
+        const syncPanelRegistration = () => {
+          for (const dispose of panelDisposers) try { dispose() } catch {}
+          panelDisposers = []
+          if (!sidebarPanelWanted) return
+          panelDisposers = registerPanelRow()
         }
 
         const rebind = () => {
@@ -1227,6 +1526,21 @@ window.__ModuleLoader__.load({
           }), 'dsh-connect-doubaomax: settings namespace binding')
           rebind()
         }
+
+        // 页面与侧边栏入口：先订阅开关（从 Host status 播种），再注册页面。
+        ctx.effect(() => subscribeSidebarPanelWanted(syncPanelRegistration), 'dsh-connect-doubaomax: sidebar panel switch')
+        registerMainPage()
+        syncPanelRegistration()
+        ;(async () => {
+          try {
+            const response = await fetch(STATUS_PATH, { headers: { accept: 'application/json' } })
+            if (!response.ok) return
+            const data = await response.json()
+            if (data !== null && data !== undefined && typeof data.sidebarPanelEnabled === 'boolean') {
+              setSidebarPanelWanted(data.sidebarPanelEnabled === true)
+            }
+          } catch {}
+        })()
 
         const inlineForms = ctx.get?.('configForms')
         if (inlineForms !== undefined) {
