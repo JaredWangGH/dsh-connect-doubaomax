@@ -225,7 +225,7 @@ test('client bundle：卡片渲染核心分组（无 JSX，纯 createElement 树
   }
   walk(tree)
   const flat = texts.join('|')
-  assert.match(flat, /豆包工作模式/)
+  assert.match(flat, /DoubaoWork/)
   assert.match(flat, /账号池/)
   assert.match(flat, /每日保活巡检/)
   // CLI 后端区块（0.3.0 新增）：后端选择 + CLI 状态 + 重新探测按钮
@@ -596,4 +596,41 @@ test('client bundle：模板字面量样式表被注入到 <head> 且带 data-pl
   assert.match(styleTag.textContent, /\.dsm-doubaowork-card\{/)
   // 面板 hidden 必须带 !important，否则类选择器的 display 会压过 UA 的 [hidden]
   assert.match(styleTag.textContent, /\.dsm-doubaowork-panel\[hidden\]\{display:none!important\}/)
+})
+
+test('client bundle：始终注册 main 全页；侧边栏行默认不注册，status.sidebarPanelEnabled 后注册', async () => {
+  const { exports } = loadClientBundle()
+  const { ctx, slotRegistrations } = makeFakeCtx()
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async () => ({ ok: true, json: async () => ({ sidebarPanelEnabled: true }) })
+  try {
+    exports.apply(ctx)
+    await new Promise(resolve => setTimeout(resolve, 0))
+  } finally { globalThis.fetch = originalFetch }
+  const main = slotRegistrations.filter(entry => entry.entry?.name === 'main')
+  assert.equal(main.length, 1)
+  assert.equal(main[0].entry.key, 'dsh-connect-doubaomax')
+  const pageProps = main[0].entry.inject()
+  assert.equal(pageProps.surface, 'page')
+  assert.equal(typeof pageProps.backToConversation, 'function')
+  assert.equal(typeof pageProps.onOpenSettings, 'function')
+  const rows = slotRegistrations.filter(entry => entry.entry?.name === 'sidebar.panellist')
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].entry.id, 'dsh-connect-doubaomax')
+  assert.equal(rows[0].entry.order, 2)
+  assert.equal(rows[0].entry.label(), 'DoubaoWork')
+  // 图标是包子（非空 svg，含包子身的 path），并带 aria-label
+  const icon = rows[0].component({ size: 18, active: true })
+  assert.equal(icon.type, 'svg')
+  assert.match(icon.props['aria-label'], /包子/)
+  assert.ok(icon.children.length >= 2)
+})
+
+test('client bundle：侧边栏行可卸载（开关关闭后只剩设置区块 + main）', () => {
+  const { exports } = loadClientBundle()
+  const { ctx, slotRegistrations } = makeFakeCtx()
+  exports.apply(ctx)
+  // 默认（fetch 还没回来）不注册侧边栏行
+  assert.equal(slotRegistrations.filter(entry => entry.entry?.name === 'sidebar.panellist').length, 0)
+  assert.equal(slotRegistrations.filter(entry => entry.entry?.name === 'main').length, 1)
 })
