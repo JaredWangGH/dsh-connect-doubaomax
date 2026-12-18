@@ -634,3 +634,172 @@ test('client bundle：侧边栏行可卸载（开关关闭后只剩设置区块 
   assert.equal(slotRegistrations.filter(entry => entry.entry?.name === 'sidebar.panellist').length, 0)
   assert.equal(slotRegistrations.filter(entry => entry.entry?.name === 'main').length, 1)
 })
+
+// ── 0.9.3 修的真实缺陷：设置窗刚打开（status 还没回来）就点「重新检查接入方式」──
+// 现场：摘要显示「正在检查能不能用…」，HTTP 徽章/CLI 徽章都在，但模型清单是
+// 「暂无」、默认模型是空、签到行消失，而且一直停在这个状态。
+// 根因：POST /setup 只返回引导快照，旧代码却
+//   setStatus(current => ({ ...(current ?? {}), setup: data }))
+// —— current 还是 null 时，status 被替换成 { setup } 这个部分对象，
+// 其它字段（models/defaultModel/cli/checkin/...）全丢，且再没有 GET 来补全。
+// 修法：POST 之后统一 reloadStatus() 重拉整份 status，绝不能用 {...null} 造部分对象。
+
+const FULL_STATUS = {
+  effectiveBackend: 'http',
+  models: ['auto', 'doubao-2.1-lite'],
+  defaultModel: 'doubao-2.1-lite',
+  cli: { installed: false, version: '', loggedIn: false, models: [] },
+  checkin: { enabled: true, hour: 8, minute: 10, lastRun: null, lastDay: null, signedCount: 0, skipped: 0, accounts: [] },
+  setup: { ready: true, pending: false, steps: [], summary: {} },
+  login: { active: false },
+}
+
+const STATUS_URL = '/plugins/dsh-connect-doubaomax/status'
+const SETUP_URL = '/plugins/dsh-connect-doubaomax/setup'
+const CLI_URL = '/plugins/dsh-connect-doubaomax/cli/refresh'
+const PROBE_URL = '/plugins/dsh-connect-doubaomax/keepalive/run'
+
+function flatTextOf(node) {
+  const texts = []
+  const walk = current => {
+    if (current === null || current === undefined || typeof current !== 'object') return
+    for (const child of Array.isArray(current.children) ? current.children : []) {
+      if (typeof child === 'string') texts.push(child)
+      else walk(child)
+    }
+  }
+  walk(node)
+  return texts.join('|')
+}
+
+function findButtonByText(tree, label) {
+  let found = null
+  const walk = node => {
+    if (found !== null || node === null || node === undefined || typeof node !== 'object') return
+    if (node.type === 'button' && flatTextOf(node).includes(label)) { found = node; return }
+    for (const child of Array.isArray(node.children) ? node.children : []) walk(child)
+  }
+  walk(tree)
+  return found
+}
+
+test('client bundle：status 未到时点「重新检查接入方式」不再丢失模型/签到等字段（部分 status 回归）', async () => {
+  const { exports, react } = loadClientBundle()
+  const { ctx, slotRegistrations } = makeFakeCtx()
+  exports.apply(ctx)
+  const section = slotRegistrations.find(entry => entry.entry?.name === 'settings.section')
+  const props = section.entry.inject()
+  const originalFetch = globalThis.fetch
+  const calls = []
+  let statusCalls = 0
+  globalThis.fetch = async (url, init = {}) => {
+    const method = init.method ?? 'GET'
+    calls.push(method + ' ' + url)
+    if (url === STATUS_URL) {
+      statusCalls += 1
+      if (statusCalls === 1) return { ok: false, status: 503, json: async () => ({ error: 'temporarily busy' }) }
+      return { ok: true, json: async () => FULL_STATUS }
+    }
+    if (url === SETUP_URL && method === 'POST') return { ok: true, json: async () => FULL_STATUS.setup }
+    throw new Error('unexpected fetch: ' + method + ' ' + url)
+  }
+  try {
+    const box = react.onRerender(section.component, props)
+    box.tree = react.render(section.component, props)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    // 首次 GET 失败 → 没有 status，给可重试的提示而不是假装一切正常
+    let flat = flatTextOf(box.tree)
+    assert.match(flat, /暂时读不到状态/)
+    assert.match(flat, /重新读取状态/)
+    const btn = findButtonByText(box.tree, '重新检查接入方式')
+    assert.ok(btn, '应该仍能点「重新检查接入方式」')
+    await btn.props.onClick()
+    flat = flatTextOf(box.tree)
+    assert.match(flat, /已经可以用了/)
+    assert.match(flat, /2：auto, doubao-2\.1-lite/)
+    assert.match(flat, /doubao-2\.1-lite/)
+    assert.match(flat, /每日签到已开启（08:10）/)
+    assert.doesNotMatch(flat, /暂无；CLI 需先登录才会拉取清单/)
+    // POST 之后必须重拉整份 status（不是把 setup 片段拼进 status）
+    assert.ok(calls.includes('POST ' + SETUP_URL))
+    assert.ok(statusCalls >= 2, 'POST /setup 后应再 GET 一次 /status')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('client bundle：POST /setup 成功但重拉 status 仍失败时保持「读不到状态」，不会谎报已可用', async () => {
+  const { exports, react } = loadClientBundle()
+  const { ctx, slotRegistrations } = makeFakeCtx()
+  exports.apply(ctx)
+  const section = slotRegistrations.find(entry => entry.entry?.name === 'settings.section')
+  const props = section.entry.inject()
+  const originalFetch = globalThis.fetch
+  let statusCalls = 0
+  let recover = false
+  globalThis.fetch = async (url, init = {}) => {
+    if (url === STATUS_URL) {
+      statusCalls += 1
+      if (recover && statusCalls >= 3) return { ok: true, json: async () => FULL_STATUS }
+      return { ok: false, status: 503, json: async () => ({ error: 'down' }) }
+    }
+    if (url === SETUP_URL && init.method === 'POST') return { ok: true, json: async () => FULL_STATUS.setup }
+    throw new Error('unexpected fetch: ' + url)
+  }
+  try {
+    const box = react.onRerender(section.component, props)
+    box.tree = react.render(section.component, props)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    const refresh = findButtonByText(box.tree, '重新检查接入方式')
+    await refresh.props.onClick()
+    let flat = flatTextOf(box.tree)
+    assert.match(flat, /暂时读不到状态/)
+    assert.doesNotMatch(flat, /已经可以用了/)
+    // 点重试按钮能恢复
+    recover = true
+    const retry = findButtonByText(box.tree, '重新读取状态')
+    assert.ok(retry)
+    await retry.props.onClick()
+    flat = flatTextOf(box.tree)
+    assert.match(flat, /已经可以用了/)
+    assert.match(flat, /2：auto, doubao-2\.1-lite/)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('client bundle：立即巡检只拿巡检结果，不会把整份 status 覆盖成 lastRun/results', async () => {
+  const { exports, react } = loadClientBundle()
+  const { ctx, slotRegistrations } = makeFakeCtx()
+  exports.apply(ctx)
+  const section = slotRegistrations.find(entry => entry.entry?.name === 'settings.section')
+  const props = section.entry.inject()
+  const originalFetch = globalThis.fetch
+  let statusCalls = 0
+  globalThis.fetch = async (url, init = {}) => {
+    if (url === STATUS_URL) {
+      statusCalls += 1
+      return { ok: true, json: async () => FULL_STATUS }
+    }
+    if (url === PROBE_URL && init.method === 'POST') {
+      // 真实接口回的只是账号池快照，不含 models/setup/checkin 等字段
+      return { ok: true, json: async () => ({ lastRun: '2026-12-18T12:00:00.000Z', reason: 'manual', results: {} }) }
+    }
+    throw new Error('unexpected fetch: ' + url)
+  }
+  try {
+    const box = react.onRerender(section.component, props)
+    box.tree = react.render(section.component, props)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    const probe = findButtonByText(box.tree, '立即巡检')
+    assert.ok(probe)
+    await probe.props.onClick()
+    const flat = flatTextOf(box.tree)
+    assert.match(flat, /已经可以用了/)
+    assert.match(flat, /2：auto, doubao-2\.1-lite/)
+    assert.match(flat, /每日签到已开启（08:10）/)
+    assert.ok(statusCalls >= 2, '立即巡检后应重新 GET 整份 status')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
