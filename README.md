@@ -38,7 +38,7 @@ DSH 宿主 ──pi-ai──▶ 本地回环网关 ──┤   （构造工作�
 | `keepalive.js` | 每日保活巡检：业务码探针 + `~/.dsh-doubao/pool-state.json` |
 | `checkin.js` | 每日自动签到：调用豆包「天天领额度」真实签到接口（detail 查状态 → claim 领取），含幂等、连续天数与状态落盘 |
 | `routes.js` | 主进程 HTTP 路由（status / setup / keepalive / checkin / cli / login 三件套），响应式挂载 webServer |
-| `client.js` | 设置卡片（零构建）：页头徽章 + 五个面板 tab + 注入式样式表 |
+| `client.js` | 设置卡片 + 左侧边栏快捷入口（零构建）：包子图标、DoubaoWork 名称、状态摘要、五个面板 tab、全页视图（返回对话 / 打开插件设置）、注入式样式表 |
 
 ## 支持的模型
 
@@ -82,10 +82,10 @@ DSH 桌面端请在 **设置 → 插件** 里填入同一来源安装。装完�
 **从 Release 预构建包安装（可选，无需 npm）**
 
 ```sh
-dsh plugin --profile <你的 profile> add https://github.com/JaredWangGH/dsh-connect-doubaomax/releases/download/v0.9.1/dsh-connect-doubaomax-0.9.1.tgz
+dsh plugin --profile <你的 profile> add https://github.com/JaredWangGH/dsh-connect-doubaomax/releases/download/v0.9.2/dsh-connect-doubaomax-0.9.2.tgz
 ```
 
-> 预构建包是 `pnpm pack` 产物（sha256 `d5aeb4575142c573650a784a9a58015fa9ede08a15ecb91546c9d1a694ec3cba`），也可从 [Release v0.9.1](https://github.com/JaredWangGH/dsh-connect-doubaomax/releases/tag/v0.9.1) 下载。注意固定版本号 URL 在下一个 Release 后仍指向本版；升级时请换成新版本号。
+> 预构建包是 `pnpm pack` 产物（sha256 `5b189fd0628166f07e063c61247f82ee15186fd4ca28a7dda59ebeb7f80763bb`），也可从 [Release v0.9.2](https://github.com/JaredWangGH/dsh-connect-doubaomax/releases/tag/v0.9.2) 下载。注意固定版本号 URL 在下一个 Release 后仍指向本版；升级时请换成新版本号。
 
 **从本地目录安装（开发调试用）**
 
@@ -102,12 +102,23 @@ pnpm remove dsh-connect-doubaomax && pnpm add file:/绝对路径/dsh-connect-dou
 
 > 注意：请用 `file:` 而不是 `link:`。本插件把 `@deepseek-ai/*`、`@earendil-works/pi-ai` 声明为 peerDependencies，`link:` 建立的软链不会从目标目录解析 peer 包，会导致宿主加载失败。
 
+## 左侧边栏入口与界面（v0.9.2 起）
+
+安装并刷新后，DSH 左侧菜单栏（「插件市场」下面）会出现一个**包子图标的 DoubaoWork 快捷入口**。点一下打开 DoubaoWork 全页：
+
+- 顶部「返回对话」按钮回到会话；「打开插件设置」按钮跳到 设置 → 插件 → DoubaoWork 卡片；
+- 第一屏是一张「一眼看懂」的状态摘要（能不能用 / 每日签到是否开启 / 最近一次结果）+ 快捷按钮；
+- 五个标签页：开始使用、高级选项、模型与后端、账号与签到、诊断。
+
+侧边栏入口默认开启，可在 **高级选项 → 界面 → 在左侧边栏显示「豆包」入口** 里关掉（关闭后仍可从 设置 → 插件 → DoubaoWork 进入）。开关是 volatile 配置，保存即生效。
+
+
 ## 首次使用引导
 
 插件装好后**第一次启动**会自检这台机器上有没有可用的豆包接入方式，结果同时出现在三处：
 
 1. **宿主日志**——两者都不可用时打 warn，并把完整的修复步骤贴进去（含可直接复制的命令）；
-2. **设置 → 插件 → 豆包工作模式** 卡片顶部「首次使用引导」区块——三步状态灯 + 每步的修复命令；
+2. **设置 → 插件 → DoubaoWork** 卡片顶部「首次使用引导」区块——三步状态灯 + 每步的修复命令；
 3. **`GET /plugins/dsh-connect-doubaomax/status`** 的 `setup` 字段（供脚本消费）。
 
 检查的三步：
@@ -156,7 +167,7 @@ doubao model list                 # 可选：确认能列出模型
 
 ## 在设置界面里扫码登录（无需终端）
 
-设置 → 插件 → 豆包工作模式 → **扫码登录豆包 CLI** 区块，点「扫码登录」即在卡片里显示二维码：
+设置 → 插件 → DoubaoWork → **扫码登录豆包 CLI** 区块，点「扫码登录」即在卡片里显示二维码：
 
 1. 点「扫码登录」——Host 在后台拉起 `doubao login --qr=png`，读回它生成的临时 PNG，转成 data URL 回给卡片；
 2. 用豆包手机 App 扫描卡片里的二维码并在手机上确认；
@@ -233,7 +244,7 @@ HTTP 后端需要豆包登录态；如果只用 CLI 后端（`backend: "cli"`）
 
 ## 设置界面
 
-插件自带 DSH Web GUI 设置卡片（`dsh.client` 注入，无需构建）：在 **DSH 设置 → 插件 → 豆包工作模式** 中可读写网关选项（会话归属、工作模式、思考强度、超时等）、查看账号池健康状态、手动触发保活巡检。卡片另有一块「上游后端 / 豆包 CLI」区域：可切换 `backend`、填写 `cliPath` 与工作目录、选择 CLI 权限模式与推理强度，并显示 CLI 的安装/登录状态与拉到的模型清单，提供「重新探测 CLI」按钮（`POST /plugins/dsh-connect-doubaomax/cli/refresh`）。
+插件自带 DSH Web GUI 设置卡片（`dsh.client` 注入，无需构建）：在 **DSH 设置 → 插件 → DoubaoWork** 中可读写网关选项（会话归属、工作模式、思考强度、超时等）、查看账号池健康状态、手动触发保活巡检。卡片另有一块「上游后端 / 豆包 CLI」区域：可切换 `backend`、填写 `cliPath` 与工作目录、选择 CLI 权限模式与推理强度，并显示 CLI 的安装/登录状态与拉到的模型清单，提供「重新探测 CLI」按钮（`POST /plugins/dsh-connect-doubaomax/cli/refresh`）。
 
 卡片里还有一块只读的「当前生效（只读测量值）」与「豆包侧的留痕」：前者显示实际走的后端、当前可路由的模型清单与默认模型（模型清单按后端二选一，CLI 只列 CLI 实报、HTTP 只列静态表）；后者显示会话复用模式、已记住的会话绑定条数与是否落盘，让你一眼看出「豆包侧会不会又新开一条」。
 
