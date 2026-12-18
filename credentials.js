@@ -47,13 +47,24 @@ export function loadCredentialsFromFile(filePath) {
 }
 
 /**
+ * 凭据文件候选链：环境变量覆盖 → 配置路径 → 默认路径。
+ * 显式指定了环境变量或 credentialsFile 时不再回落默认路径——
+ * 否则「指向一个不存在的文件」会被本机默认凭据悄悄接管，
+ * 引导页也会误报可用（测试与多实例都会踩这个坑）。
+ */
+export function credentialsFileCandidates({ credentialsFile = '', env = process.env } = {}) {
+  const fromEnv = env[CREDENTIALS_FILE_ENV]
+  const explicit = [fromEnv, credentialsFile].filter(candidate => typeof candidate === 'string' && candidate !== '')
+  return explicit.length > 0 ? explicit : [DEFAULT_CREDENTIALS_PATH]
+}
+
+/**
  * 依次尝试：环境变量覆盖 → 配置路径 → 默认路径 → 自动发现。
  * @param {object} [input] { credentialsFile, autoDiscover, env }
  * @returns {object|undefined} 归一化凭据
  */
 export function loadCredentials({ credentialsFile = '', autoDiscover = true, env = process.env } = {}) {
-  const fromEnv = env[CREDENTIALS_FILE_ENV]
-  const candidates = [fromEnv, credentialsFile, DEFAULT_CREDENTIALS_PATH]
+  const candidates = credentialsFileCandidates({ credentialsFile, env })
   const tried = new Set()
   for (const candidate of candidates) {
     if (typeof candidate !== 'string' || candidate === '' || tried.has(candidate)) continue
@@ -139,8 +150,7 @@ export function loadAccountList({ account, credentialsFile = '', autoDiscover = 
   }
 
   // 2) 凭据文件：支持 accounts 数组（新）或旧单账号形状
-  const fromEnv = env[CREDENTIALS_FILE_ENV]
-  const candidates = [fromEnv, credentialsFile, DEFAULT_CREDENTIALS_PATH]
+  const candidates = credentialsFileCandidates({ credentialsFile, env })
   const tried = new Set()
   for (const candidate of candidates) {
     if (typeof candidate !== 'string' || candidate === '' || tried.has(candidate)) continue
