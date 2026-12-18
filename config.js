@@ -33,6 +33,9 @@ export const DOUBAO_DEFAULTS = Object.freeze({
   cliEffort: '',
   // 会话绑定落盘文件：空 = 默认 ~/.dsh-doubao/conversations.json（仅会话 id，不含内容）
   conversationsFile: '',
+  // 左侧边栏快捷入口（图标 + 名称，点击打开豆包面板）：默认开启，
+  // 用户明确要这个入口，不需要再去配置里找开关。
+  sidebarPanel: true,
   workMode: true,
   botId: '7338286299411103781',
   modeId: '3',
@@ -103,6 +106,7 @@ export const VOLATILE_FIELDS = Object.freeze([
   'cliConcurrency',
   'cliEffort',
   'conversationsFile',
+  'sidebarPanel',
 ])
 
 /**
@@ -149,6 +153,7 @@ export function createConfigSchema(z) {
     cliConcurrency: volatileField(z.number().default(DOUBAO_DEFAULTS.cliConcurrency).description('CLI 并发任务上限（CLI 是单账号共享后台，建议保持 1）')),
     cliEffort: volatileField(z.string().default('').description('CLI 推理强度：none/minimal/low/medium/high/xhigh/max；留空用模型默认')),
     conversationsFile: volatileField(z.string().default('').description('会话绑定落盘文件；留空用 ~/.dsh-doubao/conversations.json（只存会话 id，不含对话内容）')),
+    sidebarPanel: volatileField(z.boolean().default(DOUBAO_DEFAULTS.sidebarPanel).description('在 DSH 左侧边栏显示「豆包」快捷入口（图标 + 名称，点击打开豆包面板与插件配置）')),
   })
 }
 
@@ -244,6 +249,8 @@ export function normalizeConfig(config) {
     cliConcurrency: clampPositiveInt(pick('cliConcurrency', DOUBAO_DEFAULTS.cliConcurrency), DOUBAO_DEFAULTS.cliConcurrency),
     cliEffort: normalizeCliEffort(raw.cliEffort),
     conversationsFile: typeof raw.conversationsFile === 'string' ? raw.conversationsFile.trim() : '',
+    // 侧边栏入口：默认开启（用户明确要这个入口）；只有显式 false 才关闭
+    sidebarPanel: pick('sidebarPanel', DOUBAO_DEFAULTS.sidebarPanel) !== false,
   }
 }
 
