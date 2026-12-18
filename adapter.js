@@ -81,7 +81,7 @@ export function createDoubaoAdapter(host, options) {
   const { createProvider, openAICompletionsApi, resolveRetryPolicy, PiAiAdapter } = host
   const providerId = options.providerId ?? 'doubao'
   const identity = providerId
-  const displayName = options.displayName ?? '豆包工作模式'
+  const displayName = options.displayName ?? 'DoubaoWork'
 
   const buildModels = () => options.models().map(info => toPiModel(info, options.baseUrl(), identity))
 
