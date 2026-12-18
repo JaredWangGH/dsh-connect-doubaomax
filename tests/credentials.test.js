@@ -102,9 +102,12 @@ test('discoverCredentialsFromDoubaoApp 缺失/坏文件 → undefined', () => {
 })
 
 test('loadAccountList：插件配置主账号优先', () => {
+  // 显式指向不存在的凭据文件，避免读到本机 ~/.dsh-doubao 的真实账号
   const accounts = loadAccountList({
     account: { id: 'primary', label: '主号', cookie: 'sessionid=a', deviceId: 'd1' },
+    credentialsFile: path.join(os.tmpdir(), 'doubao-nonexistent-credentials.json'),
     autoDiscover: false,
+    env: {},
   })
   assert.equal(accounts.length, 1)
   assert.equal(accounts[0].id, 'primary')
