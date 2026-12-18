@@ -442,6 +442,7 @@ window.__ModuleLoader__.load({
         'summary.pending.desc': '稍等一下；也可以点「重新检查接入方式」。',
         'summary.unknown.title': '暂时读不到状态',
         'summary.unknown.desc': '主进程路由暂时不可用，稍后再试一次。',
+        'action.retryStatus': '重新读取状态',
         'summary.checkin.on': '每日签到已开启（%s）',
         'summary.checkin.off': '每日签到还没开启',
         'summary.checkin.last': '最近一次签到：%s',
@@ -593,6 +594,7 @@ window.__ModuleLoader__.load({
         'summary.pending.desc': 'One moment — or press "Check again".',
         'summary.unknown.title': 'Status unavailable right now',
         'summary.unknown.desc': 'The plugin route did not answer; try again in a moment.',
+        'action.retryStatus': 'Reload status',
         'summary.checkin.on': 'Daily check-in is on (%s)',
         'summary.checkin.off': 'Daily check-in is off',
         'summary.checkin.last': 'Last check-in: %s',
@@ -637,21 +639,50 @@ window.__ModuleLoader__.load({
       const value = draft ?? config
       const dirty = draft !== null
 
+      // 请求序号：越晚发出的请求序号越大。早发的 GET 晚到时不能覆盖新快照。
+      const statusSeq = react.useRef(0)
+
+      /**
+       * 重新拉取整份 status（唯一允许写 status 的入口之一）。
+       * 返回 true 表示已用完整快照更新；失败只置 statusError，绝不伪造部分对象。
+       */
+      const reloadStatus = async () => {
+        const seq = statusSeq.current + 1
+        statusSeq.current = seq
+        try {
+          const response = await fetch(STATUS_PATH, { headers: { accept: 'application/json' } })
+          if (!response.ok) throw new Error(String(response.status))
+          const data = await response.json()
+          if (data === null || typeof data !== 'object' || Array.isArray(data)) throw new Error('invalid status')
+          if (seq !== statusSeq.current) return true // 已有更新的请求，丢弃过期响应
+          setStatus(data)
+          setStatusError(false)
+          // Host 的 status 是侧边栏开关的权威来源：拿到后同步模块级 store，
+          // 让 sidebar.panellist 行按开关注册/卸载。
+          if (typeof data.sidebarPanelEnabled === 'boolean') setSidebarPanelWanted(data.sidebarPanelEnabled)
+          return true
+        } catch {
+          if (seq === statusSeq.current) setStatusError(true)
+          return false
+        }
+      }
+
       react.useEffect(() => {
         let alive = true
+        const seq = statusSeq.current + 1
+        statusSeq.current = seq
         fetch(STATUS_PATH, { headers: { accept: 'application/json' } })
           .then(response => (response.ok ? response.json() : Promise.reject(new Error(String(response.status)))))
           .then(data => {
-            if (!alive) return
+            if (!alive || seq !== statusSeq.current) return
+            if (data === null || typeof data !== 'object' || Array.isArray(data)) { setStatusError(true); return }
             setStatus(data)
             setStatusError(false)
             // Host 的 status 是侧边栏开关的权威来源：首次拿到后同步模块级 store，
             // 让 sidebar.panellist 行按开关注册/卸载。
-            if (data !== null && data !== undefined && typeof data.sidebarPanelEnabled === 'boolean') {
-              setSidebarPanelWanted(data.sidebarPanelEnabled)
-            }
+            if (typeof data.sidebarPanelEnabled === 'boolean') setSidebarPanelWanted(data.sidebarPanelEnabled)
           })
-          .catch(() => { if (alive) setStatusError(true) })
+          .catch(() => { if (alive && seq === statusSeq.current) setStatusError(true) })
         return () => { alive = false }
       }, [savedAt])
 
@@ -682,10 +713,9 @@ window.__ModuleLoader__.load({
         setProbing(true)
         try {
           const response = await fetch(KEEPALIVE_RUN_PATH, { method: 'POST', headers: { accept: 'application/json' } })
-          if (response.ok) {
-            setStatus(await response.json())
-            setStatusError(false)
-          }
+          // 这个 POST 只回巡检结果（lastRun/results），不是完整 status；
+          // 不能直接 setStatus(await response.json())，否则页面会被局部对象覆盖。
+          if (response.ok) await reloadStatus()
         } catch {} finally {
           setProbing(false)
         }
@@ -695,18 +725,11 @@ window.__ModuleLoader__.load({
         setRefreshing(true)
         try {
           const response = await fetch(CLI_REFRESH_PATH, { method: 'POST', headers: { accept: 'application/json' } })
-          if (response.ok) {
-            const data = await response.json()
-            setStatus(current => ({ ...(current ?? {}), cli: data }))
-            setStatusError(false)
-          }
-          // CLI 探测结果会改变「当前生效」的后端与模型清单（auto 下登录后切到 cli），
-          // 所以顺带重拉整份 status，别让那块只读测量值停在旧值。
-          const snapshot2 = await fetch(STATUS_PATH, { headers: { accept: 'application/json' } })
-          if (snapshot2.ok) {
-            setStatus(await snapshot2.json())
-            setStatusError(false)
-          }
+          // CLI 探测结果会改变「当前生效」的后端与模型清单（auto 下登录后切到 cli）。
+          // POST 的返回值只是 cli 状态片段：不再把它拼进 status（status 还是 null 时
+          // 会得到 {cli} 这种缺 models/defaultModel/setup 的部分对象，页面一直显示
+          // 「正在检查能不能用…」）。统一改由 reloadStatus 取回完整快照。
+          if (response.ok) await reloadStatus()
         } catch {} finally {
           setRefreshing(false)
         }
@@ -721,13 +744,7 @@ window.__ModuleLoader__.load({
         setCheckingIn(true)
         try {
           const response = await fetch(CHECKIN_RUN_PATH, { method: 'POST', headers: { accept: 'application/json' } })
-          if (response.ok) {
-            const snapshot2 = await fetch(STATUS_PATH, { headers: { accept: 'application/json' } })
-            if (snapshot2.ok) {
-              setStatus(await snapshot2.json())
-              setStatusError(false)
-            }
-          }
+          if (response.ok) await reloadStatus()
         } catch {} finally {
           setCheckingIn(false)
         }
@@ -737,11 +754,12 @@ window.__ModuleLoader__.load({
         setChecking(true)
         try {
           const response = await fetch(SETUP_PATH, { method: 'POST', headers: { accept: 'application/json' } })
-          if (response.ok) {
-            const data = await response.json()
-            setStatus(current => ({ ...(current ?? {}), setup: data }))
-            setStatusError(false)
-          }
+          // POST /setup 只回引导快照。旧代码在这里 setStatus(current => ({ ...(current ?? {}), setup: data }))：
+          // 首帧 status 还是 null 时，整份 status 被替换成 {setup} 部分对象，
+          // 摘要显示「已经可以用了」但模型清单/默认模型/签到信息全部消失。
+          // 所以无论 POST 结果如何，都重拉完整 status（POST 失败也要刷新一次，
+          // 让用户看到最新状态而不是一直停在 pending）。
+          await reloadStatus()
         } catch {} finally {
           setChecking(false)
         }
@@ -955,6 +973,12 @@ window.__ModuleLoader__.load({
           lines.push(h('span', { key: 'summary-checkin', className: 'dsm-doubaowork-summary-text' }, `${state} · ${last}`))
         }
         const quick = []
+        if ((status === null || status === undefined) && statusError) {
+          quick.push(h('button', {
+            key: 'quick-retry-status', type: 'button', className: 'dsm-doubaowork-btn dsm-doubaowork-btn-outline',
+            onClick: () => reloadStatus(),
+          }, t('action.retryStatus')))
+        }
         quick.push(h('button', {
           key: 'quick-accounts', type: 'button', className: 'dsm-doubaowork-btn dsm-doubaowork-btn-ghost',
           onClick: () => setTab('accounts'),
