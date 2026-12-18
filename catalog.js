@@ -13,7 +13,7 @@
  */
 
 export const DOUBAO_PROVIDER = 'doubao'
-export const DOUBAO_PROVIDER_DISPLAY_NAME = '豆包工作模式'
+export const DOUBAO_PROVIDER_DISPLAY_NAME = 'DoubaoWork'
 /** 两套后端都存在、语义一致的首选默认模型（CLI 的 is_default 也指向它）。 */
 export const DOUBAO_DEFAULT_MODEL = 'deepseek-v4-flash'
 
