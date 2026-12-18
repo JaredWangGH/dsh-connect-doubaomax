@@ -82,10 +82,10 @@ DSH 桌面端请在 **设置 → 插件** 里填入同一来源安装。装完�
 **从 Release 预构建包安装（可选，无需 npm）**
 
 ```sh
-dsh plugin --profile <你的 profile> add https://github.com/JaredWangGH/dsh-connect-doubaomax/releases/download/v0.9.2/dsh-connect-doubaomax-0.9.2.tgz
+dsh plugin --profile <你的 profile> add https://github.com/JaredWangGH/dsh-connect-doubaomax/releases/download/v0.9.3/dsh-connect-doubaomax-0.9.3.tgz
 ```
 
-> 预构建包是 `pnpm pack` 产物（sha256 以 [Release v0.9.2](https://github.com/JaredWangGH/dsh-connect-doubaomax/releases/tag/v0.9.2) 页面附件为准），也可从该 Release 下载。注意固定版本号 URL 在下一个 Release 后仍指向本版；升级时请换成新版本号。
+> 预构建包是 `pnpm pack` 产物（sha256 以 [Release v0.9.3](https://github.com/JaredWangGH/dsh-connect-doubaomax/releases/tag/v0.9.3) 页面附件为准），也可从该 Release 下载。注意固定版本号 URL 在下一个 Release 后仍指向本版；升级时请换成新版本号。
 
 **从本地目录安装（开发调试用）**
 
