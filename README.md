@@ -36,9 +36,10 @@ DSH 宿主 ──pi-ai──▶ 本地回环网关 ──┤   （构造工作�
 | `plugin.js` | 宿主注册编排（adapter → 目录 → discovery，含失败回收）+ settings 命名空间绑定 |
 | `conversation-store.js` | 会话绑定的落盘存储（只存会话 id，0600 原子写，损坏降级为纯内存） |
 | `keepalive.js` | 每日保活巡检：业务码探针 + `~/.dsh-doubao/pool-state.json` |
-| `checkin.js` | 每日自动签到：调用豆包「天天领额度」真实签到接口（detail 查状态 → claim 领取），含幂等、连续天数与状态落盘 |
+| `checkin.js` | 每日自动签到的调度器：只读 detail 查状态、定时/启动补签、账号日志、`710010702` 当日熔断、状态与结果落盘 |
+| `browser-checkin.js` | 无头 Edge / Chrome + CDP 打开豆包「天天领额度」官方页，派发真实点击领取额度；含隔离浏览器 profile、响应判定与失败归一 |
 | `routes.js` | 主进程 HTTP 路由（status / setup / keepalive / checkin / cli / login 三件套），响应式挂载 webServer |
-| `client.js` | 设置卡片 + 左侧边栏快捷入口（零构建）：包子图标、DoubaoWork 名称、状态摘要、五个面板 tab、全页视图（返回对话 / 打开插件设置）、注入式样式表 |
+| `client.js` | 设置卡片 + 左侧边栏快捷入口（零构建）：白色豆包图案、DoubaoWork 名称、状态摘要、签到状态看板与日志、五个面板 tab、全页视图（返回对话 / 打开插件设置）、注入式样式表 |
 
 ## 支持的模型
 
@@ -82,10 +83,10 @@ DSH 桌面端请在 **设置 → 插件** 里填入同一来源安装。装完�
 **从 Release 预构建包安装（可选，无需 npm）**
 
 ```sh
-dsh plugin --profile <你的 profile> add https://github.com/JaredWangGH/dsh-connect-doubaomax/releases/download/v0.9.3/dsh-connect-doubaomax-0.9.3.tgz
+dsh plugin --profile <你的 profile> add https://github.com/JaredWangGH/dsh-connect-doubaomax/releases/download/v0.9.4/dsh-connect-doubaomax-0.9.4.tgz
 ```
 
-> 预构建包是 `pnpm pack` 产物（sha256 以 [Release v0.9.3](https://github.com/JaredWangGH/dsh-connect-doubaomax/releases/tag/v0.9.3) 页面附件为准），也可从该 Release 下载。注意固定版本号 URL 在下一个 Release 后仍指向本版；升级时请换成新版本号。
+> 预构建包是 `pnpm pack` 产物（sha256 以 [Release v0.9.4](https://github.com/JaredWangGH/dsh-connect-doubaomax/releases/tag/v0.9.4) 页面附件为准），也可从该 Release 下载。注意固定版本号 URL 在下一个 Release 后仍指向本版；升级时请换成新版本号。
 
 **从本地目录安装（开发调试用）**
 
@@ -104,7 +105,7 @@ pnpm remove dsh-connect-doubaomax && pnpm add file:/绝对路径/dsh-connect-dou
 
 ## 左侧边栏入口与界面（v0.9.2 起）
 
-安装并刷新后，DSH 左侧菜单栏（「插件市场」下面）会出现一个**包子图标的 DoubaoWork 快捷入口**。点一下打开 DoubaoWork 全页：
+安装并刷新后，DSH 左侧菜单栏（「插件市场」下面）会出现一个**白色豆包图案（蓝色圆角底）的 DoubaoWork 快捷入口**。点一下打开 DoubaoWork 全页：
 
 - 顶部「返回对话」按钮回到会话；「打开插件设置」按钮跳到 设置 → 插件 → DoubaoWork 卡片；
 - 第一屏是一张「一眼看懂」的状态摘要（能不能用 / 每日签到是否开启 / 最近一次结果）+ 快捷按钮；
@@ -231,7 +232,7 @@ HTTP 后端需要豆包登录态；如果只用 CLI 后端（`backend: "cli"`）
 | `account` | 空 | 主账号快捷配置（`cookie` / `deviceId` / `webId`），优先级低于凭据文件 |
 | `poolEnabled` | `false` | 账号池故障转移：当前账号上游失败时自动换下一个账号重试（多账号时生效） |
 | `keepaliveEnabled` | `false` | 每日保活巡检：定时检查各账号登录态是否仍有效（见下文） |
-| `checkinEnabled` | `false` | 每日自动签到：每天定时调用豆包「天天领额度」的真实签到接口领取免费额度（只支持个人豆包账号，见下文） |
+| `checkinEnabled` | `false` | 每日自动签到：每天定时（错过时刻时打开会自动补签）用官方活动页领取免费额度（只支持个人豆包账号，见下文） |
 | `checkinHour` | `8` | 签到时刻（小时，0-23，本地时区） |
 | `checkinMinute` | `10` | 签到时刻（分钟，0-59） |
 | `backend` | `"auto"` | 上游后端：`auto`（CLI 可用且已登录就优先 CLI）/ `cli`（只用 CLI）/ `http`（只用 HTTP 抓包） |
@@ -250,7 +251,7 @@ HTTP 后端需要豆包登录态；如果只用 CLI 后端（`backend: "cli"`）
 
 卡片顶部还有「首次使用引导」区块（见上文），显示三步状态灯与修复命令，并提供「重新检查接入方式」按钮（`POST /plugins/dsh-connect-doubaomax/setup`）。
 
-卡片对配置采用「草稿-保存」模式：改动先落在草稿，点「保存设置」才写回；健康状态为只读测量值（由巡检写入 `~/.dsh-doubao/pool-state.json`，签到写入 `~/.dsh-doubao/checkin-state.json`）。卡片里的「每日自动签到」区块可开关签到、设置时刻，并显示下一次触发时间、最近一次结果与逐账号状态（是否今日已签、本轮/已签奖励额度、连续天数、失败时的业务码与说明），另有「立即签到」按钮（`POST /plugins/dsh-connect-doubaomax/checkin/run`）。老版本宿主不提供设置插槽时，卡片自动降级或隐藏，不影响网关本体。
+卡片对配置采用「草稿-保存」模式：改动先落在草稿，点「保存设置」才写回；健康状态为只读测量值（由巡检写入 `~/.dsh-doubao/pool-state.json`，签到写入 `~/.dsh-doubao/checkin-state.json`）。卡片里的「签到状态看板」逐账号显示状态、额度、连续天数与最近 20 条签到日志，支持「刷新状态」（只读，`POST /plugins/dsh-connect-doubaomax/checkin/refresh`）并每 5 分钟自动刷新；「每日自动签到」区块可开关签到、设置时刻、显示下一次触发时间与逐账号结果，另有「立即签到」按钮（`POST /plugins/dsh-connect-doubaomax/checkin/run`，会真正领取）。老版本宿主不提供设置插槽时，卡片自动降级或隐藏，不影响网关本体。
 
 卡片布局（0.8.0 起重做）：**页头**（标题 + 右侧状态徽章：当前生效后端、CLI 版本/登录态）+ **面板 tab 栏**（概览 / 网关 / 模型 / 账号 / 诊断）+ 底部保存条。五个面板：
 
@@ -259,10 +260,10 @@ HTTP 后端需要豆包登录态；如果只用 CLI 后端（`backend: "cli"`）
 | 概览 | 首次使用引导（三步状态灯 + 修复命令）+ 当前生效（后端、可路由模型清单、默认模型） |
 | 网关 | 会话归属、思考强度、上游超时 + 工作模式 / 压平历史 / 账号池故障转移 / 每日保活巡检四个开关 |
 | 模型 | 上游后端（auto/cli/http）、CLI 路径与工作目录、CLI 权限模式与推理强度 + CLI 探测（安装态/登录态/模型清单 + 重新探测） |
-| 账号 | 扫码登录豆包 CLI（二维码 + 倒计时 + 取消）+ 账号池健康表格 + 每日自动签到（开关 + 时刻 + 下次/最近/逐账号结果 + 立即签到） |
+| 账号 | 扫码登录豆包 CLI（二维码 + 倒计时 + 取消）+ 账号池健康表格 + 签到状态看板（逐账号状态 / 额度 / 最近 20 条日志 / 刷新状态 / 自动刷新）+ 每日自动签到（开关 + 时刻 + 下次/最近/逐账号结果 + 立即签到） |
 | 诊断 | 豆包侧的留痕（复用模式、绑定条数、是否落盘）+ 说明 |
 
-面板用 `hidden` 属性保持挂载：切走再切回**不会重拉数据**，半填的草稿也不会丢。样式全部走 `--dsw-alias-*` 主题变量（带十六进制回退），深浅色主题自动适配；样式表由模块顶层注入 `<style data-plugin-css="dsh-connect-doubaomax/client.css">` 并去重，所以本插件仍然**零构建**——不产出独立 CSS 文件，也不需要打包器认识 CSS。
+面板用 `hidden` 属性保持挂载：切走再切回**不会重拉数据**，半填的草稿也不会丢。样式全部走 `--dsw-alias-*` 变量（带十六进制回退）；样式表由模块顶层注入 `<style data-plugin-css="dsh-connect-doubaomax/client.css">` 并去重，所以本插件仍然**零构建**——不产出独立 CSS 文件，也不需要打包器认识 CSS。
 
 「当前生效」区块直接显示 `status.effectiveBackend` 与 `status.models`：宿主侧按生效后端选好一份清单，卡片只展示这一份，所以你在 CLI 后端看到的模型列表与 HTTP 后端看到的不会混。改 `backend` 下拉框并保存后，该区块无需重启就跟着变（volatile 字段就地更新）。
 
@@ -294,33 +295,49 @@ HTTP 后端需要豆包登录态；如果只用 CLI 后端（`backend: "cli"`）
 
 探针是 `POST https://www.doubao.com/samantha/user/preference/get`，判定只认 JSON 业务码：`code: 0` = 登录态有效，`code: 710012001` = 登录已过期。它总是返回 HTTP 200，所以**不看 HTTP 状态码**——早期实现是「带 Cookie `GET https://www.doubao.com/` 且要求 2xx」，但该 URL 无论 Cookie 有效与否都 302 到 `/chat/`，于是判定永远为假，卡片长期显示「账号池 异常（HTTP 302）」的误报。这个接口不是 chat 接口，不会在豆包侧产生会话记录。
 
-## 每日自动签到
+## 每日自动签到与签到状态看板
 
-对应 WorkBuddy 的 auto-checkin：**0.9.0 起调用豆包「天天领额度」活动的真实签到接口**（此前 0.8.x 是「每天用登录态访问一次豆包」的模拟保活，不会产生真实签到）。
+对应 WorkBuddy 的 auto-checkin：**0.9.0 起接入豆包「天天领额度」活动的真实签到**；**0.9.4 起改为在本机无头 Edge / Chrome 里打开官方活动页并点击签到按钮领取**，不再用纯 HTTP 请求模拟领取。这一步解决了两个问题：旧版在早上 9 点没签上后不会重试；旧版把领取接口的 `710010702` 一概说成「工作版没有签到活动」，但任务详情里明明显示有 `daily_signin` 任务（真实原因是这次领取被豆包拒绝了，只能当日暂停自动重试）。
 
 每天固定时刻（默认 08:10，`checkinHour` / `checkinMinute` 可调，本地时区）对每个启用的账号依次：
 
-1. `POST https://www.doubao.com/alice/ug/campaign/v3/detail/`——读任务面板，找 `task_kind: "daily_signin"` 的 `daily_checkin`：今日是否已签（`checked_in_today`）、连续天数（`continuous_days`）、奖励额度、累计额度（`progress.total_amount`）；
-2. 今日未签才 `POST https://www.doubao.com/alice/ug/campaign/landing/checkin` 领取（服务端幂等，重复领返回 `idempotent: true`，不算失败）；今日已签则只读第一步，不再领。
+1. `POST https://www.doubao.com/alice/ug/campaign/v3/detail/` 只读查任务面板，找 `task_kind: "daily_signin"` 的 `daily_checkin`：今日是否已签（`checked_in_today`）、连续天数（`continuous_days`）、奖励额度、累计额度（`progress.total_amount`）。今日已签（`already`）就只读这一步，不再打开浏览器。
+2. 今日未签（`not_signed`）才由本地无头 Edge / Chrome 打开「天天领额度」官方活动页，等签到卡片出现后派发真实鼠标点击（`Input.dispatchMouseEvent`），并读取 `/alice/ug/campaign/landing/checkin` 的响应判断是否成功。浏览器用每账号独立的持久 profile（`~/.dsh-doubao/browser-profiles/`），只把该账号的登录鉴权 Cookie 同步进去，登录态不会在账号之间串用。浏览器路径自动查找 Edge / Chrome，也可用环境变量 `DSH_DOUBAO_BROWSER_PATH` 指定。
+3. 浏览器签到流程返回 `via: "browser"`，结果和下一次只读状态都会写回 `~/.dsh-doubao/checkin-state.json`。
 
-请求用豆包电脑版的平台参数（`campaign_group_code: "pc_incentive_task_mvp_v3"` / `scene` 同名）和每个账号由 seed 派生的稳定 `web_id` / `tea_uuid`（`seed` 可选，凭据文件里可写；留空按账号 id 派生，同一账号跨重启不变）。`checkinAccount()` 返回 `{ ok, loggedIn, code, status, signed, alreadySigned, rewardAmount, totalAmount, continuousDays, detail? }`。
+### 打开就补签（0.9.4 修复）
 
-| 情况 | 结果 |
+每次 DSH 加载 / 重新加载本插件时，如果签到已开启、今天已过签到时刻、且还有账号今天没签成功，会在插件就绪约 1.2 秒后自动补签一次（`reason: "catchup"`）——所以**错过 08:10 才打开 DSH 也会补上**。临时失败（网络错误、登录过期、没找到浏览器等）不会把当天标成「补签完成」，重新打开 DSH 或到下一次定时仍会再试。
+
+若豆包明确拒绝领取（业务码 `710010702`，见下表），当天不会反复自动打扰；可在设置里点「立即签到」强制再试一次。手动签到不受当日暂停限制。若账号的 detail 任务面板里根本没有 `daily_signin`（工作版 / 飞书企业账号），才标记为 `unavailable`，不会再补签。
+
+### 状态看板与刷新
+
+设置卡片的「账号与签到」页顶部是**签到状态看板**：每个账号一张卡，显示当前状态、日期、更新时间、奖励额度 / 连续天数 / 累计额度、只读说明，以及**最近 20 条签到日志**（时间、触发原因 `手动` / `定时` / `启动补签`、状态、业务码、额度与次数、通过官方页面还是接口）。
+
+- 看板每 5 分钟自动调用 `POST /plugins/dsh-connect-doubaomax/checkin/refresh`（只读查 detail、**不会领取**），也可以点「刷新状态」立即刷新；页面本身每 15 秒重读一次 `/status`。
+- 「立即签到」按钮走 `POST /plugins/dsh-connect-doubaomax/checkin/run`，才会真正打开官方页领取。
+- `checkin-state.json` 只有账号 id、日期、业务码、是否已签、奖励额度、连续/累计天数、脱敏后的说明、时间戳、日志与最近状态，**不含 Cookie、不含对话内容**；权限 `0600`。日志里的 token / Cookie / 鉴权键值都会被 `redactSensitive()` 替换为 `[已隐藏]`。
+
+| 状态 | 含义 |
 | --- | --- |
-| 今日未签 → claim 成功 | `ok: true`，`signed: true, alreadySigned: false`，`rewardAmount` 为本轮到账额度 |
-| 今日已签 / claim 返回幂等 | `ok: true`，`signed: true, alreadySigned: true` |
-| 登录过期（业务码 `710012001`） | `ok: false, loggedIn: false` |
-| 工作版 / 飞书企业账号（业务码 `710010702`，任务面板没有 `daily_signin`） | `ok: false, loggedIn: true`，提示该账号没有「每日签到」任务 |
-| 网络错误 / 超时 / 非 JSON | `ok: false`，`code: -1`，`detail` 带原因 |
-
-结果写入 `~/.dsh-doubao/checkin-state.json`（只有账号 id、日期、业务码、是否已签、额度、连续天数、时间戳，**不含 Cookie**，权限 `0600`），设置卡片显示「开关 / 时刻 / 下一次触发 / 最近一次 / 今日结果（逐账号：签到成功 / 今日已签 / 失败原因、额度 +N、连续 N 天）」以及「立即签到」按钮（走 force，会重新查状态，已签不会重复领）。
+| `signed` | 本次签到成功（`ok: true, via: "browser"`），`rewardAmount` 是到账额度 |
+| `already` | 只读 detail 或官方页发现今日已签（`ok: true`），不重复领取 |
+| `not_signed` | 今日还没签到，等待下一次定时或启动补签（只读刷新只显示这个状态，不改变今日结果） |
+| `blocked` | 官方页面领取被豆包拒绝，业务码 `710010702`；今天不再自动重试，可手动「立即签到」再试 |
+| `unavailable` | 任务详情里没有 `daily_signin`（工作版 / 飞书企业账号不支持每日签到） |
+| `logged_out` | 登录过期（业务码 `710012001`），重新登录豆包后再签到 |
+| `no_browser` | 本机没找到 Edge / Chrome（可设 `DSH_DOUBAO_BROWSER_PATH`）；只影响签到，不影响模型调用 |
+| `not_ready` / `client_only` / `unverified` | 官方页没有出现签到按钮 / 提示仅支持豆包电脑版 / 领取响应无法确认结果，刷新看板即可重查 detail |
+| `failed` / `error` | 网络错误、超时、非 JSON、浏览器启动失败等；`detail` 带脱敏原因，下一次打开或定时会再试 |
+| `pending` | 还没做过只读检查 |
 
 设计取舍：
 
 - **默认关闭**（`checkinEnabled: false`）：这是本插件唯一会主动发起上游请求的定时任务，不替用户做决定；
-- **失败会重试**：只有 `ok: true`（拿到 `code: 0`）才记「今日已签」，上一轮失败下一轮仍会跑；同日定时触发对已成功账号跳过，不重复请求；
-- **不产生会话记录**：两个接口都是签到活动接口，不是 chat 接口，签到本身不会在豆包客户端留下对话；
-- **只支持个人豆包账号**：工作版 / 飞书企业账号没有 `daily_signin` 任务，会得到业务码 `710010702` 的明确提示。
+- **只在未签时领取**：同日已签账号跳过，不会重复点击；只读刷新与自动刷新不会领取；
+- **不产生会话记录**：签到活动页、detail 与 checkin 接口都不是 chat 接口，签到本身不会在豆包客户端留下对话；
+- **只支持个人豆包账号**：工作版 / 飞书企业账号没有 `daily_signin` 任务，会明确显示「没有签到活动」。
 
 ## 关于豆包侧的会话记录
 
@@ -388,13 +405,14 @@ HTTP 后端需要豆包登录态；如果只用 CLI 后端（`backend: "cli"`）
 
 ## 隐私与数据流向
 
-本插件**不含任何个人身份信息、硬编码凭据、遥测或自动上报**。所有出站流量只有两个目标：
+本插件**不含任何个人身份信息、硬编码凭据、遥测或自动上报**。本插件直接发起的出站请求如下：
 
 | 目标 | 何时 | 内容 |
 | --- | --- | --- |
 | `https://www.doubao.com/chat/completion` | 使用 HTTP 后端时 | 你的对话内容 + Cookie（本地读取，不写日志） |
 | `https://www.doubao.com/samantha/user/preference/get` | 每日保活巡检触发时 | 仅 Cookie，无对话内容 |
-| `https://www.doubao.com/alice/ug/campaign/v3/detail/` 与 `/alice/ug/campaign/landing/checkin` | 每日签到 / 手动「立即签到」触发时 | 仅 Cookie + 签到活动参数，无对话内容 |
+| `https://www.doubao.com/alice/ug/campaign/v3/detail/` | 只读状态看板 / 刷新状态 / 每日签到与手动签到前 | 仅 Cookie + 签到活动参数，无对话内容，不领取 |
+| `https://www.doubao.com/` 的「天天领额度」活动页（含页面自己加载的静态资源） | 每日定时、启动补签或手动「立即签到」且今日未签时 | 无头 Edge / Chrome 打开官方页，Cookie 由本地浏览器 profile 管理；点击签到后页面发起 `/alice/ug/campaign/landing/checkin`，无对话内容 |
 | 本机 `doubao` 子进程 | 使用 CLI 后端时 | 你的对话内容（经 stdin/argv 传给 CLI，由 CLI 自己联网） |
 
 本地读取（只读，限于取得登录态）：
@@ -406,10 +424,11 @@ HTTP 后端需要豆包登录态；如果只用 CLI 后端（`backend: "cli"`）
 本插件会写的文件（都在用户目录，不进仓库）：
 
 - `~/.dsh-doubao/pool-state.json`——保活巡检结果（只有业务码、HTTP 状态码、时间戳、账号 id，**不含 Cookie**）
-- `~/.dsh-doubao/checkin-state.json`——签到结果（只有账号 id、日期、业务码、是否已签、奖励额度、连续天数、时间戳，**不含 Cookie、不含对话内容**；权限 `0600`）
+- `~/.dsh-doubao/checkin-state.json`——签到结果与看板状态（账号 id、日期、业务码、是否已签、奖励额度、连续/累计天数、脱敏说明、时间戳、最近 20 条签到日志、最近只读状态；**不含 Cookie、不含对话内容**；权限 `0600`）
+- `~/.dsh-doubao/browser-profiles/`——每个账号一个签到用无头浏览器的持久 profile，登录鉴权 Cookie 会同步进去并由浏览器保存在本地（属于登录态，不会进入日志 / 发布物 / README；可随时删除，只影响下次签到需重新同步）
 - `~/.dsh-doubao/conversations.json`——会话绑定（只有豆包会话 id、账号 id、时间戳，**不含对话内容、不含 Cookie**；权限 `0600`）
 
-日志脱敏约定：插件在任何日志、错误信息、引导输出里**都不打印 Cookie、token、device_id 的实际取值**；引导只报告「有无 / 能否解析 / 账号数」这类形状信息，并有专门的回归用例（`tests/onboarding.test.js` 的「summary 不含任何凭据内容」）守护。
+日志脱敏约定：插件在任何日志、错误信息、引导输出里**都不打印 Cookie、token、device_id 的实际取值**；签到日志的 `detail` 会经 `redactSensitive()` 替换 token / Cookie / 鉴权键值并在 500 字处截断，且有回归用例守护；引导只报告「有无 / 能否解析 / 账号数」这类形状信息（`tests/onboarding.test.js` 的「summary 不含任何凭据内容」）。
 
 ## 隐私与扫码登录
 
@@ -428,13 +447,14 @@ HTTP 后端需要豆包登录态；如果只用 CLI 后端（`backend: "cli"`）
 node --test "tests/*.test.js"
 ```
 
-220 个用例，覆盖协议解析、网关、账号池、保活巡检（业务码判定）、每日签到（detail/claim 协议、已签不重复领、工作版账号、幂等/重试/隐私回归）、CLI 后端（NDJSON 事件、串行队列、探测、超时/取消）、扫码登录、插件路由、模型目录二选一、会话绑定持久化（含跨进程复用与失效重建）与设置卡片渲染。
+237 个用例（236 pass / 0 fail / 1 skip），覆盖协议解析、网关、账号池、保活巡检（业务码判定）、每日签到（只读 detail 状态刷新、浏览器领取结果归一、710010702 当日熔断与手动重试、启动补签、日志脱敏、旧状态迁移）、CLI 后端（NDJSON 事件、串行队列、探测、超时/取消）、扫码登录、插件路由、模型目录二选一、会话绑定持久化（含跨进程复用与失效重建）与设置卡片渲染（含签到状态看板 / 日志 / 定时器）。
 
 - CLI 与登录相关用例全部用假子进程（`EventEmitter` + `Readable`）驱动，不依赖本机是否装了豆包 CLI；
 - `tests/onboarding.test.js`（14 例）覆盖首次引导的三态与隐私回归；
 - `tests/login.test.js`（18 例）覆盖二维码解析、conflict/不可用/未安装三种失败、文件晚落盘重试、单实例复用、过期与取消、**伪造 PNG 不被当图片回传**；
-- `tests/routes.test.js`（17 例）覆盖方法闸、loopback 闸、能力缺席不注册、poll 读 body、卸载回收，以及**启动顺序回归**（webServer 晚于插件就绪、插件先卸载而挂载晚到）；
-- `tests/client.test.js` 用带 hooks 槽位的假 react 真正驱动卡片重渲染（含引导区块、登录区块与「当前生效」区块）；
+- `tests/routes.test.js`（20 例）覆盖方法闸、loopback 闸、能力缺席不注册、poll 读 body、卸载回收、签到刷新路由的方法/loopback 闸门，以及**启动顺序回归**（webServer 晚于插件就绪、插件先卸载而挂载晚到）；
+- `tests/client.test.js` 用带 hooks 槽位的假 react 真正驱动卡片重渲染（含引导区块、登录区块、「当前生效」区块、签到状态看板 / 日志、刷新按钮、15 秒重读与 5 分钟只读刷新定时器）；
+- `tests/checkin.test.js`（31 例）覆盖只读 detail 状态刷新、`710010702` 当日熔断与手动强制重试、日志只留 20 条与脱敏、启动补签（过点未签才补、临时失败不记为补签完成）、旧状态迁移与定时调度；
 - `tests/plugin-adapter.test.js`（11 例）含 `bindSettingsNamespace()` 的六条路径（响应式 inject / 老宿主同步探测 / settings 缺席 / 缺 configure / 服务重启重投递幂等 / 宿主拒绝重复 configure 时降级）+ 监听 `loader/volatile-update` 刷新目录；
 - `tests/config.test.js`（10 例）守护 `VOLATILE_FIELDS`：17 个字段必须真的调用 `.volatile()`，`account`/`chatUrl`/`userAgent` 必须不是 volatile；
 - `tests/conversation-store.test.js`（11 例）覆盖会话绑定落盘：跨实例复用、文件损坏/版本不符降级、删除即落盘、超限淘汰、写入失败不影响聊天，以及**文件不含对话内容 + 权限 0600** 的隐私回归。
@@ -447,7 +467,7 @@ node --test "tests/*.test.js"
 
 - 包名改为 `dsh-connect-doubaomax`（避免与插件市场上的同名包冲突），补全 repository / author / 兼容声明；
 - 兼容 DSH 0.3（peer 范围放宽到 `>=0.1.7-rc.1 <0.4.0-0`，新增 `engines.dsh`）；
-- 每日自动签到从「访问一次豆包」改为调用「天天领额度」真实签到接口（detail → claim），支持连续天数 / 额度展示，并说明工作版 / 企业账号不支持；
+- 每日自动签到从「访问一次豆包」改为接入「天天领额度」真实签到；0.9.4 起领取改由本机无头 Edge / Chrome 打开官方活动页真实点击完成，并新增逐账号签到状态看板 / 最近 20 条日志 / 手动与自动只读刷新 / 启动补签；
 - 修复 Windows 下的测试断言（0600 权限、POSIX 路径）。
 
 真实签到接口的请求形态参考了 [dsh-checkin-all](https://www.npmjs.com/package/dsh-checkin-all) 的豆包 provider（MIT，源 dsh-model/techysy CreditDaddy）。上游原作者的 MIT 许可与版权声明保留在 [LICENSE](./LICENSE)。
