@@ -81,12 +81,13 @@ function makeFakeReact() {
   }
 }
 
-function loadClientBundle() {
+function loadClientBundle(extraWindow = {}) {
   const registrations = { loader: null, slots: [], locales: [] }
   const fakeWindow = {
     __ModuleLoader__: {
       load: bundle => { registrations.loader = bundle },
     },
+    ...extraWindow,
   }
   // 同一个 react 实例贯穿 bundle 与测试渲染器：store 与 rerender 必须共享，
   // 否则组件里的 setState 触发不到测试侧的重渲染
@@ -619,10 +620,11 @@ test('client bundle：始终注册 main 全页；侧边栏行默认不注册，s
   assert.equal(rows[0].entry.id, 'dsh-connect-doubaomax')
   assert.equal(rows[0].entry.order, 2)
   assert.equal(rows[0].entry.label(), 'DoubaoWork')
-  // 图标是包子（非空 svg，含包子身的 path），并带 aria-label
+  // 图标是蓝底白色豆包图案（非空 svg），并带 aria-label
   const icon = rows[0].component({ size: 18, active: true })
   assert.equal(icon.type, 'svg')
-  assert.match(icon.props['aria-label'], /包子/)
+  assert.match(icon.props['aria-label'], /豆包/)
+  assert.equal(icon.props['aria-label'], 'DoubaoWork 白色豆包图标')
   assert.ok(icon.children.length >= 2)
 })
 
@@ -799,6 +801,147 @@ test('client bundle：立即巡检只拿巡检结果，不会把整份 status �
     assert.match(flat, /2：auto, doubao-2\.1-lite/)
     assert.match(flat, /每日签到已开启（08:10）/)
     assert.ok(statusCalls >= 2, '立即巡检后应重新 GET 整份 status')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+
+function statusWithBoard() {
+  const payload = JSON.parse(JSON.stringify(FULL_STATUS))
+  payload.accounts = [
+    { id: 'a1', label: '主号', enabled: true, health: { ok: true, status: 200 } },
+    { id: 'a2', label: '小号', enabled: true, health: { ok: true, status: 200 } },
+    { id: 'a3', label: '备用号', enabled: true, health: { ok: true, status: 200 } },
+  ]
+  payload.checkin = {
+    ...payload.checkin,
+    lastStatusAt: '2026-12-19T09:30:00.000Z',
+    accounts: [
+      {
+        id: 'a1', state: 'not_signed', ok: false, day: '2026-12-19',
+        checkedAt: '2026-12-19T01:00:00.000Z', refreshedAt: '2026-12-19T01:30:00.000Z',
+        rewardAmount: 200, continuousDays: 3, totalAmount: 1300,
+        detail: '今天还没签，稍后自动补签',
+        logs: [
+          { at: '2026-12-18T12:25:54.000Z', day: '2026-12-18', reason: 'manual', ok: true, state: 'signed', rewardAmount: 200, continuousDays: 3, via: 'browser' },
+          { at: '2026-12-19T01:00:00.000Z', day: '2026-12-19', reason: 'scheduled', ok: false, state: 'blocked', code: 710010702, detail: '系统错误', via: 'browser' },
+        ],
+      },
+      {
+        id: 'a2', state: 'signed', ok: true, day: '2026-12-19',
+        checkedAt: '2026-12-19T01:05:00.000Z', refreshedAt: '2026-12-19T01:30:00.000Z',
+        rewardAmount: 150, continuousDays: 1, totalAmount: 150, detail: '',
+        logs: [
+          { at: '2026-12-19T01:05:00.000Z', day: '2026-12-19', reason: 'manual', ok: true, state: 'signed', rewardAmount: 150, continuousDays: 1, via: 'http' },
+        ],
+      },
+      { id: 'a3', state: 'pending', ok: null, day: null, logs: [] },
+    ],
+  }
+  return payload
+}
+
+test('client bundle：签到状态看板展示每个账号的状态、额度和最近签到日志', async () => {
+  const flat = await renderCardWithStatus(statusWithBoard())
+  assert.match(flat, /签到状态看板/)
+  assert.match(flat, /每 5 分钟自动刷新签到状态（只读，不会触发领取）/)
+  assert.match(flat, /最近刷新：/)
+  assert.match(flat, /主号 \(a1\)/)
+  assert.match(flat, /小号 \(a2\)/)
+  assert.match(flat, /备用号 \(a3\)/)
+  assert.match(flat, /今日还没签到/)
+  assert.match(flat, /今天还没签，稍后自动补签/)
+  assert.match(flat, /额度 \+200/)
+  assert.match(flat, /连续 3 天/)
+  assert.match(flat, /累计 1300/)
+  assert.match(flat, /签到日志（2 条）/)
+  assert.match(flat, /定时 · 今日受限，已暂停重试/)
+  assert.match(flat, /（业务码 710010702）/)
+  assert.match(flat, /官方页面：系统错误/)
+  assert.match(flat, /手动 · 签到成功 · 额度 \+150 · 连续 1 天 · 接口直签/)
+  assert.match(flat, /暂无签到日志/)
+  assert.match(flat, /刷新状态/)
+})
+
+test('client bundle：刷新状态按钮 POST 只读刷新路由并重拉整份 status', async () => {
+  const { exports, react } = loadClientBundle()
+  const { ctx, slotRegistrations } = makeFakeCtx()
+  exports.apply(ctx)
+  const section = slotRegistrations.find(entry => entry.entry?.name === 'settings.section')
+  const props = section.entry.inject()
+  const originalFetch = globalThis.fetch
+  const calls = []
+  let statusCalls = 0
+  globalThis.fetch = async (url, init = {}) => {
+    const method = init.method ?? 'GET'
+    calls.push(method + ' ' + url)
+    if (url === STATUS_URL) {
+      statusCalls += 1
+      return { ok: true, json: async () => statusWithBoard() }
+    }
+    if (url === '/plugins/dsh-connect-doubaomax/checkin/refresh' && method === 'POST') {
+      return { ok: true, json: async () => ({ refreshedAt: '2026-12-19T01:30:00.000Z' }) }
+    }
+    throw new Error('unexpected fetch: ' + method + ' ' + url)
+  }
+  try {
+    const box = react.onRerender(section.component, props)
+    box.tree = react.render(section.component, props)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    const button = findButtonByText(box.tree, '刷新状态')
+    assert.ok(button, '看板应有「刷新状态」按钮')
+    const before = statusCalls
+    await button.props.onClick()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    assert.ok(calls.includes('POST /plugins/dsh-connect-doubaomax/checkin/refresh'))
+    assert.ok(statusCalls >= before + 1, '刷新完成后应重拉整份 status')
+    assert.match(flatTextOf(box.tree), /签到状态看板/)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('client bundle：看板注册 15 秒本地重读与 5 分钟只读刷新两个定时器', async () => {
+  const timers = []
+  const fakeWindow = {
+    setInterval: (fn, ms) => { timers.push({ fn, ms }); return timers.length },
+    clearInterval: () => {},
+  }
+  const { exports, react } = loadClientBundle(fakeWindow)
+  const { ctx, slotRegistrations } = makeFakeCtx()
+  exports.apply(ctx)
+  const section = slotRegistrations.find(entry => entry.entry?.name === 'settings.section')
+  const props = section.entry.inject()
+  const originalFetch = globalThis.fetch
+  let statusCalls = 0
+  let refreshCalls = 0
+  globalThis.fetch = async (url, init = {}) => {
+    const method = init.method ?? 'GET'
+    if (url === STATUS_URL) {
+      statusCalls += 1
+      return { ok: true, json: async () => statusWithBoard() }
+    }
+    if (url === '/plugins/dsh-connect-doubaomax/checkin/refresh' && method === 'POST') {
+      refreshCalls += 1
+      return { ok: true, json: async () => ({ refreshedAt: '2026-12-19T01:30:00.000Z' }) }
+    }
+    throw new Error('unexpected fetch: ' + method + ' ' + url)
+  }
+  try {
+    const box = react.onRerender(section.component, props)
+    box.tree = react.render(section.component, props)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    assert.deepEqual(timers.map(timer => timer.ms), [15000, 300000])
+    assert.equal(statusCalls, 1)
+    timers[0].fn()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    assert.equal(statusCalls, 2, '15 秒定时器只重拉本地 status')
+    assert.equal(refreshCalls, 0)
+    timers[1].fn()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    assert.equal(refreshCalls, 1, '5 分钟定时器应 POST 只读状态刷新')
+    assert.ok(statusCalls >= 3, '只读刷新后应重拉 status')
   } finally {
     globalThis.fetch = originalFetch
   }
