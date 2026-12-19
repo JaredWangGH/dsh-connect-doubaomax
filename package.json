@@ -1,6 +1,6 @@
 {
   "name": "dsh-connect-doubaomax",
-  "version": "0.9.3",
+  "version": "0.9.4",
   "description": "DoubaoWork（DSH 插件）：复用豆包桌面端「工作模式」登录态（或官方豆包 CLI），把豆包聚合的模型（豆包 / DeepSeek / Kimi / GLM）以本地 OpenAI 兼容网关接入 DeepSeek Harness；支持扫码登录、多账号池、每日真实签到领取额度。",
   "type": "module",
   "main": "index.js",
@@ -29,7 +29,8 @@
     "onboarding.js",
     "login.js",
     "conversation-store.js",
-    "checkin.js"
+    "checkin.js",
+    "browser-checkin.js"
   ],
   "engines": {
     "node": "^22.19.0 || >=24.0.0",
