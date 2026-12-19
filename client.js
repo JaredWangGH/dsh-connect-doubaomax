@@ -27,6 +27,10 @@ window.__ModuleLoader__.load({
     const CLI_REFRESH_PATH = '/plugins/dsh-connect-doubaomax/cli/refresh'
     const SETUP_PATH = '/plugins/dsh-connect-doubaomax/setup'
     const CHECKIN_RUN_PATH = '/plugins/dsh-connect-doubaomax/checkin/run'
+    const CHECKIN_REFRESH_PATH = '/plugins/dsh-connect-doubaomax/checkin/refresh'
+    /** 本地 status 轻量轮询（不发豆包请求）；只读 detail 状态刷新每 5 分钟一次。 */
+    const CHECKIN_LOCAL_POLL_MS = 15000
+    const CHECKIN_REMOTE_REFRESH_MS = 300000
     const LOGIN_START_PATH = '/plugins/dsh-connect-doubaomax/login/start'
     const LOGIN_POLL_PATH = '/plugins/dsh-connect-doubaomax/login/poll'
     const LOGIN_CANCEL_PATH = '/plugins/dsh-connect-doubaomax/login/cancel'
@@ -59,8 +63,8 @@ window.__ModuleLoader__.load({
     /**
      * 卡片样式表。
      *
-     * 与 dsh-connect-workbuddy 同构：颜色走宿主 --dsw-alias-* 主题变量并带十六进制
-     * 回退（深浅色主题自动适配），尺寸走统一竖向节奏。用 <style> + data-plugin-css
+     * 与 dsh-connect-workbuddy 同构：颜色走宿主 --dsw-alias-* 变量并带十六进制
+     * 回退，尺寸走统一竖向节奏。用 <style> + data-plugin-css
      * 注入到 <head> 并去重，因此本插件仍然零构建：不产出 CSS 文件，也不需要打包器
      * 认识 CSS。
      *
@@ -70,7 +74,7 @@ window.__ModuleLoader__.load({
  * 豆包工作模式设置卡片样式。
  *
  * 与 dsh-connect-workbuddy 的 dsm-* 系统同构：颜色全部走宿主 --dsw-alias-*
- * 主题变量并带十六进制回退，因此深浅色主题自动适配；尺寸只用 16px 竖向节奏，
+ * 变量并带十六进制回退；尺寸只用 16px 竖向节奏，
  * 不靠各个区块自带 padding 去凑间距。
  *
  * 类名统一 dsm-doubaowork-* 前缀，避免与其它插件的卡片互相污染。
@@ -276,7 +280,7 @@ window.__ModuleLoader__.load({
 .dsm-doubaowork-pagebar-spacer{flex:1 1 auto}
 .dsm-doubaowork-hero{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin:0;padding:16px 18px;border-radius:14px;border:1px solid var(--dsw-alias-border-l2,#3a3d45);background:var(--dsw-alias-bg-layer-2,#232529)}
 .dsm-doubaowork-hero .dsm-doubaowork-head-copy{flex:1 1 220px}
-.dsm-doubaowork-hero-icon{display:inline-flex;align-items:center;justify-content:center;flex:none;width:42px;height:42px;border-radius:11px;color:var(--dsw-alias-brand-primary,#5686fe);background:rgba(86,134,254,.14)}
+.dsm-doubaowork-hero-icon{display:inline-flex;align-items:center;justify-content:center;flex:none;width:42px;height:42px;border-radius:11px}
 .dsm-doubaowork-hero .dsm-doubaowork-title{font-size:19px}
 .dsm-doubaowork-page .dsm-doubaowork-card{padding:0 0 8px}
 
@@ -290,6 +294,20 @@ window.__ModuleLoader__.load({
 .dsm-doubaowork-summary-copy{display:flex;flex-direction:column;gap:2px;flex:1;min-width:0}
 .dsm-doubaowork-summary-title{font-size:14px;line-height:1.4;font-weight:600}
 .dsm-doubaowork-summary-text{font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary,#c6c9d0)}
+
+/* ---- 签到状态看板 ---- */
+.dsm-doubaowork-board{display:flex;flex-direction:column;gap:10px;margin:0}
+.dsm-doubaowork-board-card{margin:0;padding:10px 12px;border-radius:10px;border:1px solid var(--dsw-alias-border-l2,#3a3d45);background:var(--dsw-alias-bg-layer-2,#232529);display:flex;flex-direction:column;gap:6px}
+.dsm-doubaowork-board-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.dsm-doubaowork-board-name{font-size:13px;line-height:18px}
+.dsm-doubaowork-board-meta{margin-left:auto;font-size:12px;line-height:17px;color:var(--dsw-alias-label-tertiary,#999)}
+.dsm-doubaowork-board-detail{margin:0;font-size:12px;line-height:17px;color:var(--dsw-alias-label-secondary,#c6c9d0);word-break:break-word}
+.dsm-doubaowork-board-sub{font-size:12px;line-height:17px;color:var(--dsw-alias-label-tertiary,#999);margin:0}
+.dsm-doubaowork-badge-bad{border-color:rgba(239,68,68,.4);background:rgba(239,68,68,.1);color:var(--dsw-alias-state-error-primary,#ef4444)}
+.dsm-doubaowork-log{list-style:none;margin:0;padding:6px 0 0;max-height:190px;overflow:auto;display:flex;flex-direction:column;gap:4px;font-size:12px;line-height:17px;border-top:1px dashed var(--dsw-alias-border-l2,#3a3d45)}
+.dsm-doubaowork-log-row{display:flex;align-items:baseline;gap:6px;flex-wrap:wrap;margin:0}
+.dsm-doubaowork-log-time{color:var(--dsw-alias-label-tertiary,#999);flex:none}
+.dsm-doubaowork-log-text{flex:1 1 220px;min-width:0;word-break:break-word}
 `
 
     const CARD_CSS_ID = 'dsh-connect-doubaomax/client.css'
@@ -373,6 +391,38 @@ window.__ModuleLoader__.load({
         'action.checkin': '立即签到',
         'action.checkingIn': '签到中…',
         'checkin.hint': '调用豆包「天天领额度」的真实签到接口：每天定时先查任务状态，未签就领取；已签过不会重复领。只支持个人豆包账号——工作版 / 飞书企业账号没有「每日签到」任务。',
+        // ---- 0.9.4 签到状态看板 ----
+        'group.checkin.board': '签到状态看板',
+        'checkin.board.auto': '每 5 分钟自动刷新签到状态（只读，不会触发领取）',
+        'checkin.board.refreshedAt': '最近刷新：%s',
+        'checkin.board.neverRefreshed': '尚未刷新签到状态',
+        'checkin.board.empty': '没有账号，先配置豆包账号。',
+        'action.refreshStatus': '刷新状态',
+        'action.refreshingStatus': '刷新中…',
+        'checkin.state.signed': '签到成功',
+        'checkin.state.already': '今日已签',
+        'checkin.state.not_signed': '今日还没签到',
+        'checkin.state.blocked': '今日受限，已暂停重试',
+        'checkin.state.unavailable': '没有签到活动',
+        'checkin.state.logged_out': '登录已过期',
+        'checkin.state.failed': '检查失败',
+        'checkin.state.no_browser': '未找到 Edge / Chrome',
+        'checkin.state.client_only': '仅支持豆包电脑版',
+        'checkin.state.not_ready': '签到按钮未就绪',
+        'checkin.state.unverified': '结果待确认',
+        'checkin.state.pending': '未检查',
+        'checkin.board.logs': '签到日志（%s 条）',
+        'checkin.board.logsEmpty': '暂无签到日志',
+        'checkin.board.updated': '更新于 %s',
+        'checkin.reason.manual': '手动',
+        'checkin.reason.scheduled': '定时',
+        'checkin.reason.catchup': '启动补签',
+        'checkin.via.browser': '官方页面',
+        'checkin.via.http': '接口直签',
+        'checkin.log.code': '（业务码 %s）',
+        'checkin.board.logLine': '%s · %s · %s',
+        'checkin.board.readonlyHint': '状态来自豆包「天天领额度」的任务详情（只读）。签到按钮才会真正领取；签到失败后会保留业务码，方便排查。',
+        'checkin.board.updatedAt': '状态刷新：%s',
         'group.trace': '豆包侧的留痕',
         'trace.mode': '会话复用模式',
         'trace.mode.single': '固定复用同一条豆包会话（推荐，留痕最少）',
@@ -526,6 +576,38 @@ window.__ModuleLoader__.load({
         'action.checkin': 'Check in now',
         'action.checkingIn': 'Checking in…',
         'checkin.hint': 'Calls Doubao\'s real "daily credits" check-in API: once a day it reads the task state and claims the reward if it has not been claimed yet. Personal Doubao accounts only — Work / Feishu enterprise accounts have no daily check-in task.',
+        // ---- 0.9.4 check-in status board ----
+        'group.checkin.board': 'Check-in status board',
+        'checkin.board.auto': 'Check-in status refreshes automatically every 5 minutes (read-only; never claims)',
+        'checkin.board.refreshedAt': 'Last refreshed: %s',
+        'checkin.board.neverRefreshed': 'Not refreshed yet',
+        'checkin.board.empty': 'No accounts yet. Configure a Doubao account first.',
+        'action.refreshStatus': 'Refresh status',
+        'action.refreshingStatus': 'Refreshing…',
+        'checkin.state.signed': 'Checked in',
+        'checkin.state.already': 'Already checked in',
+        'checkin.state.not_signed': 'Not checked in yet today',
+        'checkin.state.blocked': 'Blocked today — retries paused',
+        'checkin.state.unavailable': 'No check-in activity',
+        'checkin.state.logged_out': 'Sign-in expired',
+        'checkin.state.failed': 'Check failed',
+        'checkin.state.no_browser': 'Edge / Chrome not found',
+        'checkin.state.client_only': 'Doubao desktop app only',
+        'checkin.state.not_ready': 'Check-in button not ready',
+        'checkin.state.unverified': 'Result not confirmed',
+        'checkin.state.pending': 'Not checked',
+        'checkin.board.logs': 'Check-in log (%s entries)',
+        'checkin.board.logsEmpty': 'No check-in log yet',
+        'checkin.board.updated': 'Updated %s',
+        'checkin.reason.manual': 'manual',
+        'checkin.reason.scheduled': 'scheduled',
+        'checkin.reason.catchup': 'startup catch-up',
+        'checkin.via.browser': 'official page',
+        'checkin.via.http': 'direct API',
+        'checkin.log.code': ' (code %s)',
+        'checkin.board.logLine': '%s · %s · %s',
+        'checkin.board.readonlyHint': 'Status comes from the read-only task detail of Doubao’s daily credits activity. Only the check-in button claims; failed claims keep their business code for troubleshooting.',
+        'checkin.board.updatedAt': 'Status refreshed: %s',
         'group.trace': 'Traces on the Doubao side',
         'trace.mode': 'Conversation reuse',
         'trace.mode.single': 'Reuse one Doubao conversation (recommended, fewest traces)',
@@ -626,6 +708,7 @@ window.__ModuleLoader__.load({
       const [statusError, setStatusError] = react.useState(false)
       const [probing, setProbing] = react.useState(false)
       const [checkingIn, setCheckingIn] = react.useState(false)
+      const [statusRefreshing, setStatusRefreshing] = react.useState(false)
       const [refreshing, setRefreshing] = react.useState(false)
       const [checking, setChecking] = react.useState(false)
       // 当前面板：与 workbuddy 一致用「一个文档的多个面板」而不是二选一开关格。
@@ -750,6 +833,17 @@ window.__ModuleLoader__.load({
         }
       }
 
+      /** 手动刷新签到状态：调用只读的 detail 体检路由，再重拉整份 status。 */
+      const refreshCheckinStatus = async () => {
+        setStatusRefreshing(true)
+        try {
+          const response = await fetch(CHECKIN_REFRESH_PATH, { method: 'POST', headers: { accept: 'application/json' } })
+          if (response.ok) await reloadStatus()
+        } catch {} finally {
+          setStatusRefreshing(false)
+        }
+      }
+
       const refreshSetup = async () => {
         setChecking(true)
         try {
@@ -846,11 +940,22 @@ window.__ModuleLoader__.load({
         }
       }, [login.phase, login.loginId])
 
+      /** 签到状态看板定期自动刷新：15 秒重拉本地 status，每 5 分钟做一次只读 detail 体检。 */
+      react.useEffect(() => {
+        if (typeof window === 'undefined' || typeof window.setInterval !== 'function') return undefined
+        const localTimer = window.setInterval(() => { void reloadStatus() }, CHECKIN_LOCAL_POLL_MS)
+        const remoteTimer = window.setInterval(() => { void refreshCheckinStatus() }, CHECKIN_REMOTE_REFRESH_MS)
+        return () => {
+          try { window.clearInterval(localTimer) } catch {}
+          try { window.clearInterval(remoteTimer) } catch {}
+        }
+      }, [])
+
       /* ------------------------------------------------------------------
        * 渲染原语。
        *
        * 全部走 className（样式在模块顶层注入 <style>），不再用内联 style：
-       * 内联样式既没法表达 :hover / :focus-visible，也没法跟随宿主深浅色主题，
+       * 内联样式既没法表达 :hover / :focus-visible，也没法跟随宿主样式变量，
        * 这就是旧卡片「一片灰字」的根源。
        * ---------------------------------------------------------------- */
 
@@ -940,7 +1045,7 @@ window.__ModuleLoader__.load({
       }
 
       const header = h('header', { key: 'head', className: `dsm-doubaowork-head${isPage ? ' dsm-doubaowork-hero' : ''}` },
-        isPage ? h('span', { key: 'hero-icon', className: 'dsm-doubaowork-hero-icon' }, PluginIcon({ size: 24 })) : null,
+        isPage ? h('span', { key: 'hero-icon', className: 'dsm-doubaowork-hero-icon' }, PluginIcon({ size: 42 })) : null,
         h('div', { className: 'dsm-doubaowork-head-copy' },
           h('h3', { className: 'dsm-doubaowork-title' }, t('card.title')),
           h('p', { className: 'dsm-doubaowork-desc' }, t('card.desc'))),
@@ -1200,6 +1305,122 @@ window.__ModuleLoader__.load({
           button('pool-probe', probing ? t('action.checking') : t('action.checkNow'), probeNow, 'outline', probing))))
       accountsPanel.push(group('g-accounts', t('group.accounts'), poolNodes))
 
+      const checkin = status?.checkin
+      const accountNameById = new Map((Array.isArray(status?.accounts) ? status.accounts : []).map(account => [account.id, account.label]))
+      const checkinStateKey = entry => {
+        const raw = entry?.state
+        if (typeof raw === 'string' && raw !== '') {
+          if (raw === 'error') return 'failed'
+          if (raw === 'risk_blocked') return 'blocked'
+          return raw
+        }
+        if (entry?.ok === true) return entry.alreadySigned === true ? 'already' : 'signed'
+        if (entry?.ok === false) return 'failed'
+        return 'pending'
+      }
+      const checkinStateText = entry => {
+        const state = checkinStateKey(entry)
+        if (state === 'signed') return t('checkin.state.signed')
+        if (state === 'already') return t('checkin.state.already')
+        if (state === 'not_signed') return t('checkin.state.not_signed')
+        if (state === 'blocked') return t('checkin.state.blocked')
+        if (state === 'unavailable') return t('checkin.state.unavailable')
+        if (state === 'logged_out') return t('checkin.state.logged_out')
+        if (state === 'no_browser') return t('checkin.state.no_browser')
+        if (state === 'client_only') return t('checkin.state.client_only')
+        if (state === 'not_ready') return t('checkin.state.not_ready')
+        if (state === 'unverified') return t('checkin.state.unverified')
+        if (state === 'pending') return t('checkin.state.pending')
+        return t('checkin.state.failed')
+      }
+      const checkinStateTone = entry => {
+        const state = checkinStateKey(entry)
+        if (state === 'signed' || state === 'already') return 'ok'
+        if (state === 'not_signed' || state === 'not_ready' || state === 'client_only' || state === 'unverified') return 'warn'
+        if (state === 'pending') return 'mute'
+        return 'bad'
+      }
+      const formatCheckinTime = value => {
+        if (typeof value !== 'string' || value === '') return ''
+        const date = new Date(value)
+        return Number.isNaN(date.getTime()) ? '' : date.toLocaleString()
+      }
+
+      // 签到状态看板：每个账号一张卡，最新只读体检状态 + 最近签到日志。
+      const boardNodes = []
+      if (status === null || status === undefined) {
+        boardNodes.push(h('p', { key: 'board-unknown', className: 'dsm-doubaowork-hint' }, statusError ? t('error.fetch') : t('cli.unknown')))
+      } else if (checkin === undefined || checkin === null) {
+        boardNodes.push(h('p', { key: 'board-unknown', className: 'dsm-doubaowork-hint' }, t('cli.unknown')))
+      } else {
+        const perAccount = Array.isArray(checkin.accounts) ? checkin.accounts : []
+        const lastStatusAt = typeof checkin.lastStatusAt === 'string' ? formatCheckinTime(checkin.lastStatusAt) : ''
+        boardNodes.push(h('div', { key: 'board-bar', className: 'dsm-doubaowork-bar' },
+          h('span', { key: 'board-auto', className: 'dsm-doubaowork-bar-status' },
+            t('checkin.board.auto') + ' · ' + (lastStatusAt ? t('checkin.board.refreshedAt').replace('%s', lastStatusAt) : t('checkin.board.neverRefreshed'))),
+          h('div', { key: 'board-actions', className: 'dsm-doubaowork-bar-actions' },
+            button('ck-refresh', statusRefreshing ? t('action.refreshingStatus') : t('action.refreshStatus'), refreshCheckinStatus, 'outline', statusRefreshing))))
+        if (perAccount.length === 0) boardNodes.push(h('p', { key: 'board-empty', className: 'dsm-doubaowork-hint' }, t('checkin.board.empty')))
+        const cards = []
+        for (const entry of perAccount) {
+          const tone = checkinStateTone(entry)
+          const label = accountNameById.get(entry.id) || String(entry.id)
+          const displayName = String(label) === String(entry.id) ? String(entry.id) : label + ' (' + entry.id + ')'
+          const metaParts = []
+          if (entry.rewardAmount !== null && entry.rewardAmount !== undefined) metaParts.push(t('checkin.account.reward').replace('%s', String(entry.rewardAmount)))
+          if (entry.continuousDays !== null && entry.continuousDays !== undefined) metaParts.push(t('checkin.account.days').replace('%s', String(entry.continuousDays)))
+          if (entry.totalAmount !== null && entry.totalAmount !== undefined) metaParts.push(t('checkin.account.total').replace('%s', String(entry.totalAmount)))
+          const updated = formatCheckinTime(entry.refreshedAt || entry.checkedAt)
+          const dotClass = 'dsm-doubaowork-dot' + (tone === 'mute' ? '' : ' dsm-doubaowork-dot-' + tone)
+          const children = [
+            h('div', { key: 'board-' + entry.id + '-head', className: 'dsm-doubaowork-board-head' },
+              h('span', { className: dotClass }),
+              h('strong', { className: 'dsm-doubaowork-board-name' }, displayName),
+              h('span', { className: 'dsm-doubaowork-badge dsm-doubaowork-badge-' + tone }, checkinStateText(entry)),
+              metaParts.length > 0 ? h('span', { className: 'dsm-doubaowork-board-meta' }, metaParts.join(' · ')) : null),
+          ]
+          if (typeof entry.detail === 'string' && entry.detail !== '') {
+            children.push(h('p', { key: 'board-' + entry.id + '-detail', className: 'dsm-doubaowork-board-detail' }, entry.detail))
+          }
+          const subParts = []
+          if (entry.day) subParts.push(String(entry.day))
+          if (updated) subParts.push(t('checkin.board.updated').replace('%s', updated))
+          if (subParts.length > 0) children.push(h('p', { key: 'board-' + entry.id + '-sub', className: 'dsm-doubaowork-board-sub' }, subParts.join(' · ')))
+          const logs = Array.isArray(entry.logs) ? entry.logs : []
+          children.push(h('p', { key: 'board-' + entry.id + '-logs-title', className: 'dsm-doubaowork-board-sub' },
+            logs.length === 0 ? t('checkin.board.logsEmpty') : t('checkin.board.logs').replace('%s', String(logs.length))))
+          if (logs.length > 0) {
+            const logRows = []
+            const recent = logs.slice(-20).slice().reverse()
+            for (let index = 0; index < recent.length; index += 1) {
+              const log = recent[index]
+              const logTone = checkinStateTone(log)
+              const logText = checkinStateText(log)
+              const when = formatCheckinTime(log.at) || String(log.day ?? '')
+              const reason = t('checkin.reason.' + String(log.reason ?? 'manual'))
+              const parts = [t('checkin.board.logLine').replace('%s', when).replace('%s', reason).replace('%s', logText)]
+              if (log.ok === true) {
+                if (log.rewardAmount !== null && log.rewardAmount !== undefined) parts.push(t('checkin.account.reward').replace('%s', String(log.rewardAmount)))
+                if (log.continuousDays !== null && log.continuousDays !== undefined) parts.push(t('checkin.account.days').replace('%s', String(log.continuousDays)))
+              }
+              if (log.ok !== true && log.code !== null && log.code !== undefined && log.code !== 0) parts.push(t('checkin.log.code').replace('%s', String(log.code)))
+              if (log.via === 'browser') parts.push(t('checkin.via.browser'))
+              else if (log.via === 'http') parts.push(t('checkin.via.http'))
+              let line = parts.join(' · ')
+              if (log.ok !== true && typeof log.detail === 'string' && log.detail !== '') line += '：' + log.detail
+              logRows.push(h('li', { key: 'log-' + entry.id + '-' + String(index), className: 'dsm-doubaowork-log-row' },
+                h('span', { className: 'dsm-doubaowork-dot' + (logTone === 'mute' ? '' : ' dsm-doubaowork-dot-' + logTone) }),
+                h('span', { className: 'dsm-doubaowork-log-text' }, line)))
+            }
+            children.push(h('ul', { key: 'board-' + entry.id + '-logs', className: 'dsm-doubaowork-log' }, ...logRows))
+          }
+          cards.push(h('div', { key: 'board-card-' + entry.id, className: 'dsm-doubaowork-board-card' }, ...children))
+        }
+        if (cards.length > 0) boardNodes.push(h('div', { key: 'board-cards', className: 'dsm-doubaowork-board' }, ...cards))
+        boardNodes.push(h('p', { key: 'board-hint', className: 'dsm-doubaowork-hint' }, t('checkin.board.readonlyHint')))
+      }
+      accountsPanel.push(group('g-board', t('group.checkin.board'), boardNodes))
+
       // 每日自动签到
       const checkinNodes = []
       if (settingsScope !== undefined) {
@@ -1222,7 +1443,6 @@ window.__ModuleLoader__.load({
           }))))
       }
 
-      const checkin = status?.checkin
       if (status === null || status === undefined) {
         checkinNodes.push(h('p', { key: 'ck-unknown', className: 'dsm-doubaowork-hint' }, statusError ? t('error.fetch') : t('cli.unknown')))
       } else if (checkin === undefined || checkin === null) {
@@ -1242,12 +1462,22 @@ window.__ModuleLoader__.load({
         if (perAccount.length > 0) {
           const rows = []
           for (const entry of perAccount) {
-            const state = entry.ok === true
-              ? (entry.alreadySigned === true ? t('checkin.account.already') : t('checkin.account.ok'))
-              : entry.ok === false
-                ? `${t('checkin.account.fail')}${entry.code !== null && entry.code !== undefined && entry.code !== 0 ? `（业务码 ${entry.code}）` : ''}${entry.detail ? `：${entry.detail}` : ''}`
-                : t('checkin.account.pending')
-            const dotClass = entry.ok === true ? ' dsm-doubaowork-dot-ok' : entry.ok === false ? ' dsm-doubaowork-dot-bad' : ''
+            const stateKey = checkinStateKey(entry)
+            let state
+            if (stateKey === 'signed') state = t('checkin.account.ok')
+            else if (stateKey === 'already') state = t('checkin.account.already')
+            else if (stateKey === 'not_signed') state = t('checkin.state.not_signed')
+            else if (stateKey === 'blocked') state = t('checkin.state.blocked')
+            else if (stateKey === 'unavailable') state = t('checkin.state.unavailable')
+            else if (stateKey === 'logged_out') state = t('checkin.state.logged_out')
+            else if (stateKey === 'no_browser') state = t('checkin.state.no_browser')
+            else if (stateKey === 'client_only') state = t('checkin.state.client_only')
+            else if (stateKey === 'not_ready') state = t('checkin.state.not_ready')
+            else if (stateKey === 'unverified') state = t('checkin.state.unverified')
+            else if (stateKey === 'pending') state = t('checkin.account.pending')
+            else state = `${t('checkin.account.fail')}${entry.code !== null && entry.code !== undefined && entry.code !== 0 ? `（业务码 ${entry.code}）` : ''}${entry.detail ? `：${entry.detail}` : ''}`
+            const tone = checkinStateTone(entry)
+            const dotClass = tone === 'mute' ? '' : ' dsm-doubaowork-dot-' + tone
             const meta = []
             if (entry.ok === true) {
               if (entry.rewardAmount !== null && entry.rewardAmount !== undefined) meta.push(t('checkin.account.reward').replace('%s', String(entry.rewardAmount)))
@@ -1339,32 +1569,24 @@ window.__ModuleLoader__.load({
       return h('div', { key: 'page', className: 'dsm-doubaowork-page' }, pageBar, card)
     }
 
-    /** 设置页导航图标（宿主 settings.section.icon 槽渲染）。 */
-    /** 包子图标（Baozi）：圆润的馒头身 + 顶部褶子 + 一点高光。
-     *  侧边栏行、设置区块图标、全页 hero 都用它；颜色跟随 currentColor。 */
+    /** 设置页导航图标 / 侧边栏图标 / 全页 hero 共用：蓝底圆角方块 + 白色豆包脸图案。 */
     function PluginIcon(props) {
       const size = typeof props?.size === 'number' ? props.size : 16
       return h('svg', {
         width: size, height: size, viewBox: '0 0 24 24', fill: 'none',
-        role: 'img', 'aria-label': 'DoubaoWork 包子图标',
-        style: { borderRadius: '4px', display: 'block', opacity: props?.active === false ? 0.75 : 1 },
+        role: 'img', 'aria-label': 'DoubaoWork 白色豆包图标',
+        style: { borderRadius: '22.7%', display: 'block', opacity: props?.active === false ? 0.75 : 1 },
       },
-      // 包子身：略扁的圆馒头，底边压平
+      h('rect', { x: 0, y: 0, width: 24, height: 24, rx: 6.5, fill: '#5686FE' }),
       h('path', {
-        d: 'M2.6 16.2C2.6 11.7 6.8 8.4 12 8.4s9.4 3.3 9.4 7.8c0 2.5-2.3 3.9-4.8 4.2-1.6.2-3 .3-4.6.3s-3-.1-4.6-.3c-2.5-.3-4.8-1.7-4.8-4.2z',
-        fill: 'currentColor', opacity: 0.22,
+        d: 'M12 5.2c-1.3 0-2.4.7-3.2 1.7-.5-.1-.9-.2-1.4-.2-2.8 0-4.9 2.2-4.9 5.1 0 3.9 3.3 6.4 9.5 6.4s9.5-2.5 9.5-6.4c0-2.9-2.1-5.1-4.9-5.1-.5 0-.9.1-1.4.2-.8-1-1.9-1.7-3.2-1.7z',
+        fill: '#FFFFFF',
       }),
-      h('path', {
-        d: 'M2.6 16.2C2.6 11.7 6.8 8.4 12 8.4s9.4 3.3 9.4 7.8c0 2.5-2.3 3.9-4.8 4.2-1.6.2-3 .3-4.6.3s-3-.1-4.6-.3c-2.5-.3-4.8-1.7-4.8-4.2z',
-        stroke: 'currentColor', strokeWidth: 1.7, strokeLinejoin: 'round',
-      }),
-      // 顶部收口 + 三道褶子
-      h('path', {
-        d: 'M12 8.4c-.9-2.1-.5-4.1 0-5.6.9 1.6 1.6 3.5 1 5.6M8.2 9.4C7.2 7.8 6.6 6.6 6.2 5.2M15.8 9.4c1-1.6 1.6-2.8 2-4.2M10.4 9.1c-.5-1.2-.8-2.3-.9-3.4M13.6 9.1c.5-1.2.8-2.3.9-3.4',
-        stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round',
-      }),
-      // 高光
-      h('path', { d: 'M6.6 13.2c.8-1.5 2-2.3 3.4-2.6', stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round', opacity: 0.55 }))
+      h('path', { d: 'M12 5.2c-.6 1.4-.5 2.7 0 3.8M9.2 6.8c-.6 1.1-.6 2.2-.3 3.1M14.8 6.8c.6 1.1.6 2.2.3 3.1',
+        stroke: '#5686FE', strokeWidth: 1.15, strokeLinecap: 'round', fill: 'none' }),
+      h('circle', { cx: 9.1, cy: 13.3, r: 1.05, fill: '#5686FE' }),
+      h('circle', { cx: 14.9, cy: 13.3, r: 1.05, fill: '#5686FE' }),
+      h('path', { d: 'M10.2 15.4c1.1 1.1 2.5 1.1 3.6 0', stroke: '#5686FE', strokeWidth: 1.25, strokeLinecap: 'round', fill: 'none' }))
     }
 
     /* ------------------------------------------------------------------------
