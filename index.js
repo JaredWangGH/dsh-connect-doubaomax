@@ -14,6 +14,7 @@ import { createDoubaoShim } from './shim.js'
 import { createDoubaoAdapter } from './adapter.js'
 import { createKeepalive } from './keepalive.js'
 import { createCheckin } from './checkin.js'
+import { browserCheckinAccount } from './browser-checkin.js'
 import { createCliClient, fetchCliModels, probeCli } from './cli-backend.js'
 import { inspectSetup, formatSetupGuide } from './onboarding.js'
 import { registerPluginRoutes } from './routes.js'
@@ -222,6 +223,9 @@ export function apply(ctx, config) {
     enabledOf: () => pick('checkinEnabled') === true,
     hourOf: () => Number(pick('checkinHour') ?? normalized.checkinHour),
     minuteOf: () => Number(pick('checkinMinute') ?? normalized.checkinMinute),
+    // 0.9.4：改为驱动无头 Edge 打开豆包官方活动页、用原生鼠标事件点签到。
+    // 纯 HTTP 直调从 2026-12 起大量返回 710010702。
+    checkinImpl: (account, opts) => browserCheckinAccount(account, opts),
   })
   ctx.effect(() => () => {
     checkin.stop()
@@ -230,7 +234,9 @@ export function apply(ctx, config) {
 
   // 插件路由：设置卡片读账号健康状态、手动触发巡检（webServer 缺席则降级）
   const disposeRoutes = registerPluginRoutes(ctx, {
-    status: () => ({
+    status: () => {
+      const ckState = checkin.readState()
+      return {
       accounts: accounts().map(account => ({
         id: account.id,
         label: account.label,
@@ -249,28 +255,41 @@ export function apply(ctx, config) {
         minute: Number(pick('checkinMinute') ?? normalized.checkinMinute),
         nextRunAt: checkin.nextRunAt(),
         running: checkin.running(),
-        lastRun: checkin.readState().lastRun ?? null,
-        lastDay: checkin.readState().lastDay ?? null,
-        signedCount: checkin.readState().signedCount ?? 0,
-        skipped: checkin.readState().skipped ?? 0,
-        rewardAmount: checkin.readState().rewardAmount ?? 0,
-        // 逐账号结果：只报签到结果（成功/已签/连续天数/额度/业务码），不报 cookie
+        lastRun: ckState.lastRun ?? null,
+        lastDay: ckState.lastDay ?? null,
+        signedCount: ckState.signedCount ?? 0,
+        skipped: ckState.skipped ?? 0,
+        rewardAmount: ckState.rewardAmount ?? 0,
+        lastStatusAt: ckState.refreshedAt ?? null,
+        // 逐账号状态看板：最新只读状态 + 最近签到结果 + 每账号最近 20 条签到日志。
+        // 只报状态/额度/业务码，绝不包含 cookie、sessionid 或会话内容。
         accounts: accounts().map(account => {
-          const result = checkin.readState().results?.[account.id]
-          return result === undefined
-            ? { id: account.id, ok: null, day: null }
-            : {
-                id: account.id,
-                ok: result.ok,
-                day: result.day ?? null,
-                code: result.code ?? null,
-                detail: result.detail ?? null,
-                signed: result.signed === true,
-                alreadySigned: result.alreadySigned === true,
-                rewardAmount: result.rewardAmount ?? null,
-                totalAmount: result.totalAmount ?? null,
-                continuousDays: result.continuousDays ?? null,
-              }
+          const id = account.id
+          const live = ckState.statuses?.[id]
+          const result = ckState.results?.[id]
+          const source = live ?? result
+          if (source === undefined) {
+            return { id, ok: null, day: null, state: 'pending', logs: Array.isArray(ckState.logs?.[id]) ? ckState.logs[id] : [] }
+          }
+          const state = source.state ?? (source.ok === true ? (source.alreadySigned === true ? 'already' : 'signed') : 'failed')
+          return {
+            id,
+            ok: source.ok === true,
+            state,
+            day: source.day ?? null,
+            checkedAt: source.checkedAt ?? null,
+            refreshedAt: live?.refreshedAt ?? source.checkedAt ?? null,
+            via: source.via ?? null,
+            code: source.code ?? null,
+            detail: source.detail ?? null,
+            signed: source.signed === true,
+            alreadySigned: source.alreadySigned === true,
+            rewardAmount: source.rewardAmount ?? null,
+            totalAmount: source.totalAmount ?? null,
+            continuousDays: source.continuousDays ?? null,
+            blocked: source.blocked === true,
+            logs: Array.isArray(ckState.logs?.[id]) ? ckState.logs[id] : [],
+          }
         }),
       },
       backend: backendOf(),
@@ -289,9 +308,11 @@ export function apply(ctx, config) {
       setup: setupState,
       // 进行中的扫码登录（只报有无与剩余时间，二维码字节不进 status）
       login: login.snapshot(),
-    }),
+      }
+    },
     runKeepalive: () => keepalive.runNow('manual'),
     runCheckin: () => checkin.runNow('manual', { force: true }),
+    refreshCheckin: () => checkin.refreshStatus(),
     refreshCli: () => refreshCli(),
     refreshSetup: () => refreshSetup(),
     login: {
