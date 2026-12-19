@@ -7,6 +7,7 @@ import {
   PLUGIN_SETUP_PATH,
   PLUGIN_KEEPALIVE_RUN_PATH,
   PLUGIN_CHECKIN_RUN_PATH,
+  PLUGIN_CHECKIN_REFRESH_PATH,
   PLUGIN_CLI_REFRESH_PATH,
   PLUGIN_LOGIN_START_PATH,
   PLUGIN_LOGIN_POLL_PATH,
@@ -289,6 +290,43 @@ test('routes：runCheckin 未提供时不注册签到路由（不给会失败的
   const { ctx, routes } = makeFakeCtx()
   registerPluginRoutes(ctx, { status: () => ({}) })
   assert.equal(findRoute(routes, PLUGIN_CHECKIN_RUN_PATH), undefined)
+})
+
+test('routes：签到状态刷新路由（只读）的方法/loopback 闸门与返回体', async () => {
+  const { ctx, routes } = makeFakeCtx()
+  let calls = 0
+  registerPluginRoutes(ctx, { status: () => ({}), refreshCheckin: async () => { calls += 1; return { refreshedAt: '2026-11-23T09:00:00.000Z' } } })
+  const route = findRoute(routes, PLUGIN_CHECKIN_REFRESH_PATH)
+  assert.ok(route)
+
+  const getRes = makeRes()
+  await route.handler(makeReq({ method: 'GET' }), getRes)
+  assert.equal(getRes.status, 405)
+  assert.equal(calls, 0)
+
+  const remoteRes = makeRes()
+  await route.handler(makeReq({ method: 'POST', remote: '10.0.0.5' }), remoteRes)
+  assert.equal(remoteRes.status, 403)
+  assert.equal(calls, 0)
+
+  const okRes = makeRes()
+  await route.handler(makeReq({ method: 'POST' }), okRes)
+  assert.equal(okRes.status, 200)
+  assert.match(String(okRes.body), /refreshedAt/)
+  assert.equal(calls, 1)
+})
+
+test('routes：refreshCheckin 未提供时不注册；抛错返回 500 JSON', async () => {
+  const { ctx, routes } = makeFakeCtx()
+  registerPluginRoutes(ctx, { status: () => ({}) })
+  assert.equal(findRoute(routes, PLUGIN_CHECKIN_REFRESH_PATH), undefined)
+
+  const second = makeFakeCtx()
+  registerPluginRoutes(second.ctx, { status: () => ({}), refreshCheckin: async () => { throw new Error('刷新失败') } })
+  const res = makeRes()
+  await findRoute(second.routes, PLUGIN_CHECKIN_REFRESH_PATH).handler(makeReq({ method: 'POST' }), res)
+  assert.equal(res.status, 500)
+  assert.match(res.json().error, /刷新失败/)
 })
 
 test('routes：卸载函数把注册的每条路由都 dispose 掉', () => {
