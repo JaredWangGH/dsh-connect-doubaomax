@@ -10,6 +10,7 @@ export const PLUGIN_STATUS_PATH = '/plugins/dsh-connect-doubaomax/status'
 export const PLUGIN_SETUP_PATH = '/plugins/dsh-connect-doubaomax/setup'
 export const PLUGIN_KEEPALIVE_RUN_PATH = '/plugins/dsh-connect-doubaomax/keepalive/run'
 export const PLUGIN_CHECKIN_RUN_PATH = '/plugins/dsh-connect-doubaomax/checkin/run'
+export const PLUGIN_CHECKIN_REFRESH_PATH = '/plugins/dsh-connect-doubaomax/checkin/refresh'
 export const PLUGIN_CLI_REFRESH_PATH = '/plugins/dsh-connect-doubaomax/cli/refresh'
 export const PLUGIN_LOGIN_START_PATH = '/plugins/dsh-connect-doubaomax/login/start'
 export const PLUGIN_LOGIN_POLL_PATH = '/plugins/dsh-connect-doubaomax/login/poll'
@@ -201,6 +202,29 @@ function registerAll(route, deps) {
         }
         try {
           json(res, 200, await deps.runCheckin())
+        } catch (error) {
+          json(res, 500, { error: error?.message ?? String(error) })
+        }
+      },
+    })
+  }
+
+  // 签到状态看板：只读刷新所有账号的今日签到状态（detail 接口，不发领取请求）
+  if (typeof deps.refreshCheckin === 'function') {
+    route({
+      kind: 'exact',
+      path: PLUGIN_CHECKIN_REFRESH_PATH,
+      handler: async (req, res) => {
+        if (req.method !== 'POST') {
+          json(res, 405, { error: 'method not allowed' })
+          return
+        }
+        if (!requireLoopback(req)) {
+          json(res, 403, { error: 'loopback only' })
+          return
+        }
+        try {
+          json(res, 200, await deps.refreshCheckin())
         } catch (error) {
           json(res, 500, { error: error?.message ?? String(error) })
         }
