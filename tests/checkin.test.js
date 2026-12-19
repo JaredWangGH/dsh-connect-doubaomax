@@ -11,12 +11,15 @@ import {
   CHECKIN_CAMPAIGN_GROUP,
   CODE_LOGIN_INVALID,
   CODE_NO_ACTIVITY,
+  CODE_RISK_BLOCKED,
   dayKey,
   nextCheckinDelay,
   deviceIdsFor,
   seedOf,
   normalizeCookie,
   checkinAccount,
+  probeCheckinAccount,
+  redactSensitive,
   readCheckinState,
   writeCheckinState,
   createCheckin,
@@ -431,4 +434,227 @@ test('无账号时签到是空操作，仍写出状态', async () => {
   assert.deepEqual(state.results, {})
   assert.equal(state.signedCount, 0)
   assert.equal(readCheckinState(statePath).signedCount, 0)
+})
+
+
+
+async function waitFor(predicate, timeoutMs = 1500) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (predicate()) return true
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  return predicate()
+}
+
+test('probeCheckinAccount：只读 detail、不发 claim；区分未签/已签/无活动/过期', async () => {
+  const calls = []
+  const one = async (cookie, kind = 'fresh') => {
+    const f = fakeFetch({ cookies: { [cookie]: kind }, calls })
+    return probeCheckinAccount({ id: 'a', cookie, seed: 'seed-a' }, { fetchImpl: f })
+  }
+  const fresh = await one('sessionid=1')
+  assert.equal(fresh.state, 'not_signed')
+  assert.equal(fresh.ok, false)
+  assert.equal(fresh.rewardAmount, 200)
+  assert.equal(fresh.totalAmount, 1300)
+  assert.equal(fresh.continuousDays, 3)
+
+  const already = await one('sessionid=already', 'already')
+  assert.equal(already.state, 'already')
+  assert.equal(already.ok, true)
+  assert.equal(already.alreadySigned, true)
+
+  const noTask = await one('sessionid=no', 'no-activity')
+  assert.equal(noTask.state, 'unavailable')
+  assert.equal(noTask.code, CODE_NO_ACTIVITY)
+  assert.equal(noTask.ok, false)
+
+  const stale = await one('sessionid=stale', 'stale')
+  assert.equal(stale.state, 'logged_out')
+  assert.equal(stale.code, CODE_LOGIN_INVALID)
+
+  assert.equal(calls.length, 4)
+  assert.ok(calls.every(call => call.url.startsWith(CHECKIN_DETAIL_URL)))
+  assert.ok(calls.every(call => !call.url.startsWith(CHECKIN_CLAIM_URL)))
+})
+
+test('refreshStatus：只读刷新状态，不改 lastRun/results/logs', async () => {
+  const statePath = tmpStatePath()
+  const accounts = [{ id: 'a', cookie: 'sessionid=1' }]
+  let clock = new Date('2026-11-23T08:10:00')
+  const first = createCheckin({
+    accounts: () => accounts, fetchImpl: fakeFetch(), statePath, now: () => clock,
+  })
+  const initial = await first.runNow('manual', { force: true })
+  assert.equal(initial.logs.a.length, 1)
+  clock = new Date('2026-11-23T09:00:00')
+  let probes = 0
+  const reader = createCheckin({
+    accounts: () => accounts, statePath, now: () => clock,
+    probeImpl: async () => {
+      probes += 1
+      return { ok: true, loggedIn: true, code: 0, state: 'already', alreadySigned: true, signed: true, rewardAmount: 200, totalAmount: 1300, continuousDays: 3 }
+    },
+  })
+  const next = await reader.refreshStatus()
+  assert.equal(probes, 1)
+  assert.equal(next.lastRun, initial.lastRun)
+  assert.deepEqual(next.results, initial.results)
+  assert.deepEqual(next.logs, initial.logs)
+  assert.equal(next.statuses.a.state, 'already')
+  assert.equal(next.statuses.a.refreshedAt, clock.toISOString())
+  assert.equal(next.refreshedAt, clock.toISOString())
+  assert.equal(next.lastDay, '2026-11-23')
+})
+
+test('refreshStatus：当日风控 blocked 不被 detail 的 not_signed 覆盖；已签后清 risk', async () => {
+  const statePath = tmpStatePath()
+  const now = new Date('2026-11-23T09:00:00')
+  const today = dayKey(now)
+  writeCheckinState({
+    version: 2,
+    results: {},
+    risk: { a: { day: today, blocked: true, code: CODE_RISK_BLOCKED, at: now.toISOString() } },
+    statuses: { a: { state: 'blocked', blocked: true, day: today } },
+  }, statePath)
+  let result = { ok: false, loggedIn: true, code: 0, state: 'not_signed', detail: '今日还没有签到' }
+  const reader = createCheckin({
+    accounts: () => [{ id: 'a' }], statePath, now: () => now,
+    probeImpl: async () => result,
+  })
+  let next = await reader.refreshStatus()
+  assert.equal(next.statuses.a.state, 'blocked')
+  assert.equal(next.statuses.a.blocked, true)
+  assert.match(next.statuses.a.detail, /710010702/)
+  assert.equal(next.risk.a.blocked, true)
+
+  result = { ok: true, loggedIn: true, code: 0, state: 'already', alreadySigned: true, signed: true, rewardAmount: 200, totalAmount: 1300, continuousDays: 4 }
+  next = await reader.refreshStatus()
+  assert.equal(next.statuses.a.state, 'already')
+  assert.equal(next.risk.a, undefined)
+})
+
+test('runNow：710010702 熔断只拦自动流程；手动仍可重试，次日恢复', async () => {
+  const statePath = tmpStatePath()
+  let clock = new Date('2026-11-23T08:10:00')
+  let calls = 0
+  const checkin = createCheckin({
+    accounts: () => [{ id: 'a' }], statePath, now: () => clock,
+    checkinImpl: async () => {
+      calls += 1
+      if (calls <= 2) return { ok: false, loggedIn: true, code: CODE_RISK_BLOCKED, state: 'blocked', riskBlocked: true, detail: '系统错误' }
+      return { ok: true, loggedIn: true, code: 0, state: 'signed', signed: true, rewardAmount: 200, totalAmount: 1500, continuousDays: 4 }
+    },
+  })
+  let state = await checkin.runNow('scheduled')
+  assert.equal(calls, 1)
+  assert.equal(state.results.a.state, 'blocked')
+  assert.equal(state.risk.a.blocked, true)
+  assert.equal(state.logs.a.length, 1)
+
+  state = await checkin.runNow('scheduled')
+  assert.equal(calls, 1, '同日自动流程不应再请求豆包')
+  assert.equal(state.logs.a.length, 1, '拦下的重试不应新增日志')
+  assert.equal(state.results.a.state, 'blocked')
+
+  state = await checkin.runNow('manual', { force: true })
+  assert.equal(calls, 2, '手动按钮应允许再试一次')
+  assert.equal(state.logs.a.length, 2)
+  assert.equal(state.results.a.state, 'blocked')
+
+  clock = new Date('2026-11-24T08:10:00')
+  state = await checkin.runNow('scheduled')
+  assert.equal(calls, 3, '次日自动流程应恢复')
+  assert.equal(state.results.a.ok, true)
+  assert.equal(state.risk.a, undefined)
+  assert.equal(state.signedCount, 1)
+  assert.equal(state.logs.a.length, 3)
+})
+
+test('runNow：每个账号签到日志只保留最近 20 条，detail 脱敏不落 Cookie/Token', async () => {
+  const statePath = tmpStatePath()
+  let calls = 0
+  const checkin = createCheckin({
+    accounts: () => [{ id: 'a', cookie: 'sessionid=TOPSECRET' }], statePath,
+    now: () => new Date(Date.UTC(2026, 10, 23, 0, 0, calls)),
+    checkinImpl: async () => {
+      calls += 1
+      return {
+        ok: false, state: 'failed', code: -1,
+        detail: '第' + calls + '次 Cookie: sessionid=TOPSECRET; authorization: Bearer SECRETBEARER123 ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ',
+      }
+    },
+  })
+  let state
+  for (let i = 0; i < 22; i += 1) state = await checkin.runNow('manual', { force: true })
+  assert.equal(state.logs.a.length, 20)
+  assert.match(state.logs.a[0].detail, /^第3次/)
+  assert.match(state.logs.a[19].detail, /^第22次/)
+  const raw = fs.readFileSync(statePath, 'utf8')
+  assert.doesNotMatch(raw, /TOPSECRET|SECRETBEARER123|ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ/)
+  assert.match(raw, /\[已隐藏\]/)
+  assert.equal(redactSensitive('Cookie: sessionid=x; uid_tt=y'), 'Cookie: [已隐藏]; uid_tt=[已隐藏]')
+})
+
+test('shouldCatchUp：过点未签才补；已签/无活动/受限不补；一个受限不连累另一个', () => {
+  const statePath = tmpStatePath()
+  const late = new Date('2026-11-23T09:00:00')
+  const today = dayKey(late)
+  const make = (accounts, now = late, enabled = true) => createCheckin({
+    accounts: () => accounts, statePath, now: () => now, enabled, hourOf: () => 8, minuteOf: () => 10,
+  })
+  writeCheckinState({ version: 2, results: {} }, statePath)
+  assert.equal(make([{ id: 'a' }]).shouldCatchUp(), true)
+  writeCheckinState({ version: 2, catchUpDay: today, results: {} }, statePath)
+  assert.equal(make([{ id: 'a' }]).shouldCatchUp(), false)
+  writeCheckinState({ version: 2, results: { a: { day: today, ok: true, state: 'signed' } } }, statePath)
+  assert.equal(make([{ id: 'a' }]).shouldCatchUp(), false)
+  writeCheckinState({ version: 2, results: { a: { day: today, ok: false, state: 'unavailable' } } }, statePath)
+  assert.equal(make([{ id: 'a' }]).shouldCatchUp(), false)
+  writeCheckinState({ version: 2, results: {}, risk: { a: { day: today, blocked: true } } }, statePath)
+  assert.equal(make([{ id: 'a' }]).shouldCatchUp(), false)
+  assert.equal(make([{ id: 'a' }], new Date('2026-11-23T07:00:00')).shouldCatchUp(), false)
+  assert.equal(make([{ id: 'a' }], late, false).shouldCatchUp(), false)
+
+  writeCheckinState({ version: 2, risk: { a: { day: today, blocked: true } }, results: { a: { day: today, ok: false, state: 'blocked' } } }, statePath)
+  assert.equal(make([{ id: 'a' }, { id: 'b' }]).shouldCatchUp(), true)
+  writeCheckinState({ version: 2, risk: { a: { day: today, blocked: true } }, results: { a: { day: today, ok: false, state: 'blocked' }, b: { day: today, ok: true, state: 'signed' } } }, statePath)
+  assert.equal(make([{ id: 'a' }, { id: 'b' }]).shouldCatchUp(), false)
+})
+
+test('schedule：打开时已过签到时刻自动补签；临时失败不写 catchUpDay，重开后仍能补', async () => {
+  const statePath = tmpStatePath()
+  const now = new Date('2026-11-23T09:00:00')
+  const today = dayKey(now)
+  let result = { ok: false, loggedIn: false, code: CODE_LOGIN_INVALID, state: 'logged_out', detail: '登录已过期' }
+  let calls = 0
+  const checkin = createCheckin({
+    accounts: () => [{ id: 'a' }], statePath, now: () => now, enabled: true,
+    hourOf: () => 8, minuteOf: () => 10, catchUpDelayMs: 1,
+    checkinImpl: async () => { calls += 1; return result },
+  })
+  try {
+    assert.equal(checkin.shouldCatchUp(), true)
+    checkin.schedule()
+    assert.equal(await waitFor(() => calls >= 1), true)
+    await waitFor(() => !checkin.running())
+    await new Promise(resolve => setTimeout(resolve, 30))
+    let state = readCheckinState(statePath)
+    assert.equal(state.reason, 'catchup')
+    assert.equal(state.catchUpDay, null)
+    assert.equal(checkin.shouldCatchUp(), true)
+
+    result = { ok: true, state: 'signed', signed: true, rewardAmount: 200, totalAmount: 1500, continuousDays: 4 }
+    checkin.reschedule()
+    assert.equal(await waitFor(() => calls >= 2), true)
+    await waitFor(() => !checkin.running())
+    await new Promise(resolve => setTimeout(resolve, 30))
+    state = readCheckinState(statePath)
+    assert.equal(state.catchUpDay, today)
+    assert.equal(state.signedCount, 1)
+    assert.equal(checkin.shouldCatchUp(), false)
+  } finally {
+    checkin.stop()
+  }
 })
